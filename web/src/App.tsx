@@ -540,7 +540,11 @@ function useBreadcrumb(): Crumb[] | null {
       if (!library) return null;
       const base: Crumb[] = [{label:`Map of ${library.name}`, to:`/map?library=${libraryID}`}];
       if (folderID != null && Number.isFinite(folderID) && folderData?.chain) {
-        base.push(...folderData.chain.map((folder, index) => ({label:folderCrumbName(folder), to:`/map?library=${libraryID}&folder=${folder.id}`, ...(Number.isFinite(mapItemId) ? {returnToMediaId: mapItemId} : folderData.chain[index + 1] ? {returnToFolderId: folderData.chain[index + 1].id} : {})})));
+        base.push(...folderData.chain.map((folder, index) => {
+          const child = folderData.chain![index + 1];
+          const back = Number.isFinite(mapItemId) ? `&focus=${mapItemId}` : child ? `&from=${child.id}` : "";
+          return {label:folderCrumbName(folder), to:`/map?library=${libraryID}&folder=${folder.id}${back}`, ...(Number.isFinite(mapItemId) ? {returnToMediaId: mapItemId} : child ? {returnToFolderId: child.id} : {})};
+        }));
       }
       if (Number.isFinite(mapItemId) && viewerItemName) {
         base.push({label:viewerItemName, to:null, current:true});
@@ -566,7 +570,7 @@ function useBreadcrumb(): Crumb[] | null {
         if (favParam) base.push({label:"Favorites", to:"/favorites"}, {label:favViewName ?? "Favorite view", to:`/favorites/${favParam}`});
         if (fromTimeline) base.push({label:library.name, to:origin});
         if (folderID != null && Number.isFinite(folderID) && folderData?.chain) {
-          base.push(...folderData.chain.map(folder => ({label:folderCrumbName(folder), to: fromTimeline ? `/library/${libraryID}/timeline/${folder.id}${favSuffix}` : `/map?library=${libraryID}&folder=${folder.id}`, ...(!fromTimeline ? {returnToMediaId: viewerItemId} : {})})));
+          base.push(...folderData.chain.map(folder => ({label:folderCrumbName(folder), to: fromTimeline ? `/library/${libraryID}/timeline/${folder.id}${favSuffix}` : `/map?library=${libraryID}&folder=${folder.id}${Number.isFinite(viewerItemId) ? `&focus=${viewerItemId}` : ""}`, ...(!fromTimeline ? {returnToMediaId: viewerItemId} : {})})));
         }
         // Coming back from the timeline viewer must land on the item that was
         // open: every timeline crumb (the library and each folder of the chain)
@@ -6620,15 +6624,34 @@ function GeoMap({theme, tileSettings}:{theme:"light"|"dark"|"forest"; tileSettin
     const last = lastFolderMap;
     returnFolderItem.current = {key:location.key, id:folderScoped && (handed || navigationType === "POP") && last && last.folderId !== Number(folderParam) ? last.firstId : null};
   }
-  // On Back the last viewer item may come from anywhere (an older visit), so
-  // the first candidate that is on this map wins.
-  const returnIds = [returnMediaId, returnFolderItem.current.id].filter((id): id is ID => id != null);
-  const returnFocus = folderScoped && itemParam == null && returnIds.length > 0 ? {ids:returnIds, key:location.key} : undefined;
   // A refresh reopens the map where it was instead of fitting it to the
   // markers again; changing the trajectories still fits them.
-  const savedView = useMemo(() => loadMapView(location.key), [location.key]);
+  const viewKey = `${location.key}|${location.pathname}${location.search}`;
+  const savedView = useMemo(() => loadMapView(viewKey), [viewKey]);
   const keepView = useRef<{key:string; keep:boolean}>({key:"", keep:false});
   if (keepView.current.key !== location.key) keepView.current = {key:location.key, keep:savedView != null};
+  // The same targets handed in the URL (a crumb opened in a new tab has no
+  // in-memory history): focus=<media> or from=<subfolder>, whose first
+  // geotagged item is looked up. A refresh keeps its remembered view instead.
+  const focusParam = query.get("focus");
+  const fromParam = query.get("from");
+  const [urlReturn, setUrlReturn] = useState<{key:string; id:ID|null}>({key:"", id:null});
+  useEffect(() => {
+    if (!folderScoped || savedView) return;
+    if (focusParam) { setUrlReturn({key:location.key, id:Number(focusParam)}); return; }
+    if (!fromParam || !libraryParam) return;
+    const from = Number(fromParam);
+    if (lastFolderMap?.folderId === from) { setUrlReturn({key:location.key, id:lastFolderMap.firstId}); return; }
+    let cancelled = false;
+    const key = location.key;
+    api.map(Number(libraryParam), from).then(list => { if (!cancelled) setUrlReturn({key, id:firstGeotaggedItem(list)}); }).catch(() => undefined);
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.key]);
+  // On Back the last viewer item may come from anywhere (an older visit), so
+  // the first candidate that is on this map wins.
+  const returnIds = [returnMediaId, returnFolderItem.current.id, urlReturn.key === location.key ? urlReturn.id : null].filter((id): id is ID => id != null);
+  const returnFocus = folderScoped && itemParam == null && returnIds.length > 0 ? {ids:returnIds, key:location.key} : undefined;
   const focused = items.find(item => item.id === Number(query.get("item")));
   const focusedGPS = focused ? parseGPS(focused.gps) : null;
   // "Open on map" links to /map?item=… (no library/folder/favorite scope): show
@@ -6828,7 +6851,7 @@ function GeoMap({theme, tileSettings}:{theme:"light"|"dark"|"forest"; tileSettin
         {source === "mapy:aerial" && <TileLayer key={`${theme}-mapy-names`} url={mapyTileUrl("names-overlay", mapyKey)} maxZoom={24} maxNativeZoom={mapMaxZoom} minZoom={2}/>}
         {mapyTiles && <MapyLogo/>}
         <ScaleControl position="bottomleft" imperial={false}/>
-        <MapViewMemory storageKey={location.key} saved={savedView}/>
+        <MapViewMemory storageKey={viewKey} saved={savedView}/>
         <PlaceSearch onWalkFrom={walkFrom}/>
         <POILayer active={showPOIs} categories={poiCategories} pois={pois} onFetch={fetchPOIs} onError={setPoiError}/>
         {clustered && <ServerClusters scope={mapScope} keepView={savedView != null} selectMode={selectMode} hideMarkers={hideMarkers} onSelectCluster={selectCluster} onLoading={setRendering} onError={setMapError} myPosition={myPosition}/>}
@@ -7517,12 +7540,11 @@ function MapItems({items,keepView,focused,returnFocus,returnZoom,pickedGPS,selec
   const returnedKey = useRef<string|null>(null);
   useEffect(() => {
     if (!returnFocus || returnedKey.current === returnFocus.key) return;
-    if (items.length === 0) return;
-    returnedKey.current = returnFocus.key;
     for (const id of returnFocus.ids) {
       const item = items.find(entry => entry.id === id);
       const gps = item ? parseGPS(item.gps) : null;
       if (!gps) continue;
+      returnedKey.current = returnFocus.key;
       consumeReturnMediaId(id);
       map.setView(gps, returnZoom);
       return;

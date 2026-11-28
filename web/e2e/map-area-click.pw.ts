@@ -62,8 +62,8 @@ test('going up from a subfolder map centres its first geotagged item at maximum 
   await page.waitForSelector('.leaflet-marker-icon', { timeout: 15_000 });
   await page.waitForTimeout(800);
   // Breadcrumb up to the parent's map.
-  await page.locator(`.header-crumbs a[href="/map?library=${libId}&folder=${parent}"]`).evaluate(el => (el as HTMLElement).click());
-  await page.waitForURL(`**/map?library=${libId}&folder=${parent}`);
+  await page.locator(`.header-crumbs a[href="/map?library=${libId}&folder=${parent}&from=${child}"]`).evaluate(el => (el as HTMLElement).click());
+  await page.waitForURL(`**/map?library=${libId}&folder=${parent}&from=${child}`);
   await centred();
   await page.screenshot({ path: 'test-output/return-crumb.png' });
   // Back to the child, then Forward (a history pop) up to the parent again.
@@ -71,7 +71,38 @@ test('going up from a subfolder map centres its first geotagged item at maximum 
   await page.waitForURL(`**/map?library=${libId}&folder=${child}`);
   await page.waitForTimeout(1500);
   await page.goForward();
-  await page.waitForURL(`**/map?library=${libId}&folder=${parent}`);
+  await page.waitForURL(`**/map?library=${libId}&folder=${parent}&from=${child}`);
   await centred();
   await page.screenshot({ path: 'test-output/return-pop.png' });
+});
+
+test("a subfolder map crumb opened in a new tab centres the subfolder's first geotagged item", async ({ page, context, baseURL }) => {
+  await login(page, baseURL);
+  const libId = await firstGpsLibraryId(page);
+  test.skip(libId == null, 'no gps library');
+  const all = await page.request.get(`/api/v1/map?library=${libId}`).then(r => r.json()) as {id:number; folderId:number; gps:string}[];
+  let child = 0, parent = 0;
+  for (const item of all.filter(entry => entry.gps)) {
+    const entries = await page.request.get(`/api/v1/libraries/${libId}/folders/${item.folderId}/entries?limit=1`).then(r => r.json()) as {chain?:{id:number}[]};
+    const chain = entries.chain ?? [];
+    if (chain.length >= 2) { child = chain[chain.length - 1].id; parent = chain[chain.length - 2].id; break; }
+  }
+  test.skip(child === 0, 'no nested geotagged folder');
+  const settings = await page.request.get('/api/v1/settings').then(r => r.ok() ? r.json() : {}) as {mapMaxZoom?:number};
+  const maxZoom = settings.mapMaxZoom || 19;
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(`/map?library=${libId}&folder=${child}`);
+  await page.waitForSelector('.leaflet-marker-icon', { timeout: 15_000 });
+  const href = await page.locator(`.header-crumbs a[href^="/map?library=${libId}&folder=${parent}&"]`).getAttribute('href');
+  const tab = await context.newPage();
+  await tab.setViewportSize({ width: 1280, height: 800 });
+  await tab.goto(href!);
+  await expect.poll(async () => tab.evaluate(zoom => [...document.querySelectorAll('.leaflet-tile-container img')].some(img => (img as HTMLImageElement).src.includes(`/${zoom}/`)), maxZoom), { timeout: 10_000 }).toBe(true);
+  const box = (await tab.locator('.leaflet-container').boundingBox())!;
+  const near = await tab.evaluate(([x, y]) => [...document.querySelectorAll('.leaflet-marker-icon')].some(el => {
+    const r = el.getBoundingClientRect();
+    return Math.abs(r.x + r.width / 2 - x) < 40 && Math.abs(r.y + r.height / 2 - y) < 60;
+  }), [box.x + box.width / 2, box.y + box.height / 2]);
+  expect(near).toBe(true);
+  await tab.screenshot({ path: 'test-output/return-newtab.png' });
 });

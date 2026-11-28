@@ -2971,7 +2971,7 @@ test("map breadcrumb shows Map of the library and folder when scoped", async () 
   const breadcrumb = await screen.findByLabelText("Breadcrumb");
   expect(breadcrumb).toHaveTextContent("Map of Family / Photos / Nested");
   expect(screen.getByRole("link", {name:"Map of Family"})).toHaveAttribute("href", "/map?library=1");
-  expect(screen.getByRole("link", {name:"Photos"})).toHaveAttribute("href", "/map?library=1&folder=20");
+  expect(screen.getByRole("link", {name:"Photos"})).toHaveAttribute("href", "/map?library=1&folder=20&from=21");
   expect(screen.getByText("Nested")).toBeInTheDocument();
 });
 
@@ -3038,8 +3038,8 @@ test("scoped map viewer breadcrumb walks the subfolder chain to the item", async
   const breadcrumb = await screen.findByLabelText("Breadcrumb");
   expect(breadcrumb).toHaveTextContent("Map of Family / Photos / Nested / one.jpg");
   expect(screen.getByRole("link", {name:"Map of Family"})).toHaveAttribute("href", "/map?library=1&w=1&s=2&e=3&n=4");
-  expect(screen.getByRole("link", {name:"Photos"})).toHaveAttribute("href", "/map?library=1&folder=20");
-  expect(screen.getByRole("link", {name:"Nested"})).toHaveAttribute("href", "/map?library=1&folder=21");
+  expect(screen.getByRole("link", {name:"Photos"})).toHaveAttribute("href", "/map?library=1&folder=20&focus=100");
+  expect(screen.getByRole("link", {name:"Nested"})).toHaveAttribute("href", "/map?library=1&folder=21&focus=100");
   expect(screen.getByText("one.jpg")).toBeInTheDocument();
 });
 
@@ -5169,5 +5169,5 @@ test("ancestor crumbs of a subfolder map hand over the child folder", async () =
   ]});
   render(<MemoryRouter initialEntries={["/map?library=1&folder=21"]}><App/></MemoryRouter>);
   const link = await screen.findByRole("link", {name:"Photos"});
-  expect(link).toHaveAttribute("href", "/map?library=1&folder=20");
+  expect(link).toHaveAttribute("href", "/map?library=1&folder=20&from=21");
 });
