@@ -1766,8 +1766,8 @@ func (s *SQLite) MediaAdjust(ctx context.Context, mediaID int) (domain.MediaAdju
 		return domain.MediaAdjust{}, err
 	}
 	var adjust domain.MediaAdjust
-	err := s.db.QueryRowContext(ctx, `SELECT brightness, hue, saturation, gamma, contrast, rotation FROM video_adjust WHERE media_id = ?`, mediaID).
-		Scan(&adjust.Brightness, &adjust.Hue, &adjust.Saturation, &adjust.Gamma, &adjust.Contrast, &adjust.Rotation)
+	err := s.db.QueryRowContext(ctx, `SELECT brightness, hue, saturation, gamma, contrast, rotation, flip_h, flip_v FROM video_adjust WHERE media_id = ?`, mediaID).
+		Scan(&adjust.Brightness, &adjust.Hue, &adjust.Saturation, &adjust.Gamma, &adjust.Contrast, &adjust.Rotation, &adjust.FlipH, &adjust.FlipV)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.DefaultMediaAdjust(), nil
 	}
@@ -1781,9 +1781,9 @@ func (s *SQLite) SaveMediaAdjust(ctx context.Context, mediaID int, adjust domain
 	if _, err := s.Media(ctx, mediaID); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO video_adjust(media_id, brightness, hue, saturation, gamma, contrast, rotation) VALUES(?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(media_id) DO UPDATE SET brightness = excluded.brightness, hue = excluded.hue, saturation = excluded.saturation, gamma = excluded.gamma, contrast = excluded.contrast, rotation = excluded.rotation`,
-		mediaID, adjust.Brightness, adjust.Hue, adjust.Saturation, adjust.Gamma, adjust.Contrast, adjust.Rotation)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO video_adjust(media_id, brightness, hue, saturation, gamma, contrast, rotation, flip_h, flip_v) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(media_id) DO UPDATE SET brightness = excluded.brightness, hue = excluded.hue, saturation = excluded.saturation, gamma = excluded.gamma, contrast = excluded.contrast, rotation = excluded.rotation, flip_h = excluded.flip_h, flip_v = excluded.flip_v`,
+		mediaID, adjust.Brightness, adjust.Hue, adjust.Saturation, adjust.Gamma, adjust.Contrast, adjust.Rotation, adjust.FlipH, adjust.FlipV)
 	return err
 }
 

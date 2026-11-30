@@ -73,6 +73,13 @@ test('going up from a subfolder map centres its first geotagged item at maximum 
   await page.goForward();
   await page.waitForURL(`**/map?library=${libId}&folder=${parent}&from=${child}`);
   await centred();
+  // Back and Forward once more: the same history entry is a new arrival.
+  await page.goBack();
+  await page.waitForURL(`**/map?library=${libId}&folder=${child}`);
+  await page.waitForTimeout(1500);
+  await page.goForward();
+  await page.waitForURL(`**/map?library=${libId}&folder=${parent}&from=${child}`);
+  await centred();
   await page.screenshot({ path: 'test-output/return-pop.png' });
 });
 

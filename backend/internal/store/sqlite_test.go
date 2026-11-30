@@ -1613,10 +1613,10 @@ func TestSQLiteMediaAdjust(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if defaults.Brightness != 1 || defaults.Saturation != 1 || defaults.Gamma != 1 || defaults.Contrast != 1 || defaults.Hue != 0 || defaults.Rotation != 0 {
+	if defaults.Brightness != 1 || defaults.Saturation != 1 || defaults.Gamma != 1 || defaults.Contrast != 1 || defaults.Hue != 0 || defaults.Rotation != 0 || defaults.FlipH || defaults.FlipV {
 		t.Fatalf("defaults = %+v", defaults)
 	}
-	saved := domain.MediaAdjust{Brightness: 1.4, Hue: 20, Saturation: 0.5, Gamma: 2.0, Contrast: 1.1, Rotation: 90}
+	saved := domain.MediaAdjust{Brightness: 1.4, Hue: 20, Saturation: 0.5, Gamma: 2.0, Contrast: 1.1, Rotation: 90, FlipH: true}
 	if err := repository.SaveMediaAdjust(ctx, media.ID, saved); err != nil {
 		t.Fatal(err)
 	}
@@ -1624,7 +1624,7 @@ func TestSQLiteMediaAdjust(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Brightness != 1.4 || got.Hue != 20 || got.Saturation != 0.5 || got.Gamma != 2.0 || got.Contrast != 1.1 || got.Rotation != 90 {
+	if got.Brightness != 1.4 || got.Hue != 20 || got.Saturation != 0.5 || got.Gamma != 2.0 || got.Contrast != 1.1 || got.Rotation != 90 || !got.FlipH || got.FlipV {
 		t.Fatalf("read back = %+v", got)
 	}
 	overwritten := domain.MediaAdjust{Brightness: 0.9, Hue: -10, Saturation: 2, Gamma: 0.6, Contrast: 0.8, Rotation: 270}
@@ -1635,7 +1635,7 @@ func TestSQLiteMediaAdjust(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got2.Brightness != 0.9 || got2.Hue != -10 || got2.Saturation != 2 || got2.Gamma != 0.6 || got2.Contrast != 0.8 || got2.Rotation != 270 {
+	if got2.Brightness != 0.9 || got2.Hue != -10 || got2.Saturation != 2 || got2.Gamma != 0.6 || got2.Contrast != 0.8 || got2.Rotation != 270 || got2.FlipH || got2.FlipV {
 		t.Fatalf("overwrite = %+v", got2)
 	}
 }

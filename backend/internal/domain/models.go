@@ -496,7 +496,8 @@ type MediaDetailsPatch struct {
 // a media item, so a user can brighten, recolor, or rotate a clip without
 // touching the source file. Brightness/Contrast/Saturation/Gamma are multipliers
 // around 1.0 (1.0 = unchanged); Hue is a CSS hue-rotate angle in degrees (0 =
-// unchanged); Rotation is a CSS rotation in degrees (0/90/180/270).
+// unchanged); Rotation is a CSS rotation in degrees (0/90/180/270); FlipH and
+// FlipV mirror the media left-right and top-bottom (applied before rotating).
 // DefaultMediaAdjust returns the identity (nothing changed).
 type MediaAdjust struct {
 	Brightness float64 `json:"brightness"`
@@ -505,6 +506,8 @@ type MediaAdjust struct {
 	Gamma      float64 `json:"gamma"`
 	Contrast   float64 `json:"contrast"`
 	Rotation   int     `json:"rotation"`
+	FlipH      bool    `json:"flipH"`
+	FlipV      bool    `json:"flipV"`
 }
 
 func DefaultMediaAdjust() MediaAdjust {

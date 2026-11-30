@@ -4761,6 +4761,9 @@ function Viewer({item,favoriteViewId,mapContext,infoOpen,previous,next,onGo,onTo
   const [imageZoom, setImageZoom] = useState(1);
   const [imagePan, setImagePan] = useState({x:0, y:0});
   const [imageRotation, setImageRotation] = useState(0);
+  // Mirroring in the media's own frame (applied before the rotation), saved
+  // with the other adjustments.
+  const [imageFlip, setImageFlip] = useState<{h:boolean; v:boolean}>({h:false, v:false});
   const [adjust, setAdjust] = useState<{brightness:number; hue:number; saturation:number; gamma:number; contrast:number}>({...defaultAdjust});
   const [adjustReady, setAdjustReady] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
@@ -4781,6 +4784,7 @@ function Viewer({item,favoriteViewId,mapContext,infoOpen,previous,next,onGo,onTo
     setDrag(null);
     const apply = (saved:MediaAdjust|null) => {
       setImageRotation(saved && Number.isInteger(saved.rotation) && [0, 90, 180, 270].includes(saved.rotation) ? saved.rotation : 0);
+      setImageFlip({h:saved?.flipH === true, v:saved?.flipV === true});
       setAdjust(saved ? adjustFromSaved(saved) : {...defaultAdjust});
       setAdjustReady(true);
     };
@@ -4789,6 +4793,7 @@ function Viewer({item,favoriteViewId,mapContext,infoOpen,previous,next,onGo,onTo
       apply(cached);
     } else {
       setImageRotation(0);
+      setImageFlip({h:false, v:false});
       setAdjust({...defaultAdjust});
       setAdjustReady(false);
       loadAdjust(item.id).then(saved => { if (alive) apply(saved); }).catch(() => { if (alive) apply(null); });
@@ -4880,8 +4885,15 @@ function Viewer({item,favoriteViewId,mapContext,infoOpen,previous,next,onGo,onTo
     // Rotation is only persisted by the info panel's Save, never auto-saved.
     setImageRotation(rotation);
   }
+  // Mirror as seen on screen: with a quarter turn the media's own axes are
+  // swapped, so a left-right mirror flips the media top-bottom.
+  function mirrorImage(horizontal:boolean) {
+    const quarter = imageRotation % 180 === 90;
+    const flipMediaH = horizontal !== quarter;
+    setImageFlip(flip => flipMediaH ? {...flip, h:!flip.h} : {...flip, v:!flip.v});
+  }
   function persistAdjust(rotation:number) {
-    const demo = {brightness:adjust.brightness / 100, hue:adjust.hue, saturation:adjust.saturation / 100, gamma:adjust.gamma / 100, contrast:adjust.contrast / 100, rotation};
+    const demo = {brightness:adjust.brightness / 100, hue:adjust.hue, saturation:adjust.saturation / 100, gamma:adjust.gamma / 100, contrast:adjust.contrast / 100, rotation, flipH:imageFlip.h, flipV:imageFlip.v};
     const id = item.id;
     api.saveAdjust(id, demo).then(() => {
       rememberAdjust(id, demo);
@@ -4899,13 +4911,14 @@ function Viewer({item,favoriteViewId,mapContext,infoOpen,previous,next,onGo,onTo
   const adjustDirty = savedAdjust
     ? Math.round(savedAdjust.brightness * 100) !== adjust.brightness || Math.round(savedAdjust.contrast * 100) !== adjust.contrast
       || Math.round(savedAdjust.saturation * 100) !== adjust.saturation || Math.round(savedAdjust.gamma * 100) !== adjust.gamma || Math.round(savedAdjust.hue) !== adjust.hue
-      || (savedAdjust.rotation ?? 0) !== imageRotation
-    : imageRotation !== 0 || (Object.keys(defaultAdjust) as (keyof typeof defaultAdjust)[]).some(key => adjust[key] !== defaultAdjust[key]);
+      || (savedAdjust.rotation ?? 0) !== imageRotation || (savedAdjust.flipH === true) !== imageFlip.h || (savedAdjust.flipV === true) !== imageFlip.v
+    : imageRotation !== 0 || imageFlip.h || imageFlip.v || (Object.keys(defaultAdjust) as (keyof typeof defaultAdjust)[]).some(key => adjust[key] !== defaultAdjust[key]);
   function resetAdjust() {
     setAdjust({...defaultAdjust});
     setImageRotation(0);
+    setImageFlip({h:false, v:false});
     const id = item.id;
-    const neutral = {brightness:1, hue:0, saturation:1, gamma:1, contrast:1, rotation:0};
+    const neutral = {brightness:1, hue:0, saturation:1, gamma:1, contrast:1, rotation:0, flipH:false, flipV:false};
     api.saveAdjust(id, neutral).then(() => {
       rememberAdjust(id, neutral);
       setSavedNotice(true);
@@ -5142,10 +5155,12 @@ function Viewer({item,favoriteViewId,mapContext,infoOpen,previous,next,onGo,onTo
       if (isEditableTarget(event.target)) return;
       if (event.key === "l" || event.key === "L") { event.preventDefault(); rotateImage(false); }
       else if (event.key === "r" || event.key === "R") { event.preventDefault(); rotateImage(true); }
+      else if (event.key === "h" || event.key === "H") { event.preventDefault(); mirrorImage(true); }
+      else if (event.key === "v" || event.key === "V") { event.preventDefault(); mirrorImage(false); }
     }
     window.addEventListener("keydown", onRotateKey);
     return () => window.removeEventListener("keydown", onRotateKey);
-  }, [item.id, imageRotation]);
+  }, [item.id, imageRotation]); // eslint-disable-line react-hooks/exhaustive-deps
   function onTouchStart(event:React.TouchEvent<HTMLDivElement>) {
     const target = event.target;
     const onControl = target instanceof HTMLElement && (isEditableTarget(target) || Boolean(target.closest("button, a, .video-controls")));
@@ -5247,11 +5262,11 @@ function Viewer({item,favoriteViewId,mapContext,infoOpen,previous,next,onGo,onTo
       <a className="viewer-download" href={api.contentUrl(item.id, true)} aria-label="Download">⬇</a>
       {(item.kind === "image" || item.kind === "video") && <button type="button" className="viewer-fullscreen" aria-label={isFullscreen || nativeFullscreen ? "Exit full screen" : "Full screen"} onClick={() => void toggleFullscreen()}>{isFullscreen || nativeFullscreen ? "⤡" : "⛶"}</button>}
       <button type="button" className="viewer-arrow viewer-arrow-left" aria-label="Previous media" disabled={!previous} onClick={() => onGo(previous)}>{"<"}</button>
-      {item.kind === "video" ? <VideoPlayer key={`video-${item.id}`} item={item} supported={supported} isFullscreen={isFullscreen || nativeFullscreen} onToggleFullscreen={toggleFullscreen} imageZoom={imageZoom} imageRotation={imageRotation} imagePan={imagePan} drag={drag} adjust={adjust} ready={adjustReady} onPointerDown={startImagePan} onPointerMove={moveImagePan} onPointerUp={stopImagePan} onPointerCancel={stopImagePan}/> :
+      {item.kind === "video" ? <VideoPlayer key={`video-${item.id}`} item={item} supported={supported} isFullscreen={isFullscreen || nativeFullscreen} onToggleFullscreen={toggleFullscreen} imageZoom={imageZoom} imageRotation={imageRotation} imageFlip={imageFlip} imagePan={imagePan} drag={drag} adjust={adjust} ready={adjustReady} onPointerDown={startImagePan} onPointerMove={moveImagePan} onPointerUp={stopImagePan} onPointerCancel={stopImagePan}/> :
         item.kind === "image" ?
         <img key={`image-${item.id}`} className={`${imageZoom > 1 ? "zoomed-image" : ""} ${drag ? "panning-image" : ""}${fullSrc?.id === item.id ? "" : " placeholder-image"}`}
           onLoad={event => { const image = event.currentTarget; if (image.naturalWidth > 0 && image.naturalHeight > 0) setNaturalSize({id:item.id, width:image.naturalWidth, height:image.naturalHeight}); }}
-          style={{...(fittedImage && screenBox ? {position:"absolute", left:(screenBox.width - fittedImage.width) / 2, top:(screenBox.height - fittedImage.height) / 2, margin:0, width:fittedImage.width, height:fittedImage.height, maxWidth:"none", maxHeight:"none", aspectRatio:"auto"} : {}), opacity:adjustReady ? 1 : 0, transform:`translate(${imagePan.x}px, ${imagePan.y}px) rotate(${imageRotation}deg) scale(${imageZoom})`, filter:applyAdjust(adjust)}} src={imageSrc} alt={item.name}
+          style={{...(fittedImage && screenBox ? {position:"absolute", left:(screenBox.width - fittedImage.width) / 2, top:(screenBox.height - fittedImage.height) / 2, margin:0, width:fittedImage.width, height:fittedImage.height, maxWidth:"none", maxHeight:"none", aspectRatio:"auto"} : {}), opacity:adjustReady ? 1 : 0, transform:`translate(${imagePan.x}px, ${imagePan.y}px) rotate(${imageRotation}deg) scale(${imageZoom})${mirrorTransform(imageFlip)}`, filter:applyAdjust(adjust)}} src={imageSrc} alt={item.name}
           onPointerDown={startImagePan} onPointerMove={moveImagePan} onPointerUp={stopImagePan} onPointerCancel={stopImagePan}/> :
         <>
           {docNative
@@ -5269,6 +5284,8 @@ function Viewer({item,favoriteViewId,mapContext,infoOpen,previous,next,onGo,onTo
         <button type="button" aria-label="Zoom out" disabled={imageZoom <= 0.5} onClick={() => adjustImageZoom(-0.25)}>−</button>
         <div className="zoom-controls-separator" aria-hidden="true"/>
         <button type="button" aria-label="Rotate media" title="Rotate right (Ctrl rotates left)" onClick={event => rotateImage(true, event)}>↻</button>
+        <button type="button" aria-label="Mirror horizontally" title="Mirror left–right (H)" aria-pressed={imageRotation % 180 === 90 ? imageFlip.v : imageFlip.h} onClick={() => mirrorImage(true)}>⇆</button>
+        <button type="button" aria-label="Mirror vertically" title="Mirror top–bottom (V)" aria-pressed={imageRotation % 180 === 90 ? imageFlip.h : imageFlip.v} onClick={() => mirrorImage(false)}>⇅</button>
       </div>}
       <svg width="0" height="0" style={{position:"absolute", width:0, height:0}} aria-hidden="true" focusable="false">
         <filter id="ml-tone" colorInterpolationFilters="sRGB">
@@ -5296,6 +5313,11 @@ function Viewer({item,favoriteViewId,mapContext,infoOpen,previous,next,onGo,onTo
 export const MAX_IMAGE_ZOOM = 30;
 function clampZoom(value:number) {
   return Math.min(MAX_IMAGE_ZOOM, Math.max(0.5, value));
+}
+
+// The media's own mirroring, applied before rotation and zoom (rightmost).
+export function mirrorTransform(flip?:{h:boolean; v:boolean}) {
+  return flip && (flip.h || flip.v) ? ` scale(${flip.h ? -1 : 1}, ${flip.v ? -1 : 1})` : "";
 }
 
 const defaultAdjust = {brightness:100, hue:0, saturation:100, gamma:100, contrast:100} as const;
@@ -5956,7 +5978,7 @@ function decodesNoFrames(video:HTMLVideoElement) {
   return video.getVideoPlaybackQuality().totalVideoFrames === 0;
 }
 
-function VideoPlayer({item,supported,isFullscreen,onToggleFullscreen,imageZoom,imageRotation,imagePan,drag,adjust,ready,onPointerDown,onPointerMove,onPointerUp,onPointerCancel}:{item:Media; supported:string[]; isFullscreen?:boolean; onToggleFullscreen?:()=>void; imageZoom?:number; imageRotation?:number; imagePan?:{x:number;y:number}; drag?:{pointerId:number}|null; adjust:{brightness:number; hue:number; saturation:number; gamma:number; contrast:number}; ready?:boolean; onPointerDown?:(e:React.PointerEvent<HTMLElement>)=>void; onPointerMove?:(e:React.PointerEvent<HTMLElement>)=>void; onPointerUp?:(e:React.PointerEvent<HTMLElement>)=>void; onPointerCancel?:(e:React.PointerEvent<HTMLElement>)=>void}) {
+function VideoPlayer({item,supported,isFullscreen,onToggleFullscreen,imageZoom,imageRotation,imageFlip,imagePan,drag,adjust,ready,onPointerDown,onPointerMove,onPointerUp,onPointerCancel}:{item:Media; supported:string[]; isFullscreen?:boolean; onToggleFullscreen?:()=>void; imageZoom?:number; imageRotation?:number; imageFlip?:{h:boolean; v:boolean}; imagePan?:{x:number;y:number}; drag?:{pointerId:number}|null; adjust:{brightness:number; hue:number; saturation:number; gamma:number; contrast:number}; ready?:boolean; onPointerDown?:(e:React.PointerEvent<HTMLElement>)=>void; onPointerMove?:(e:React.PointerEvent<HTMLElement>)=>void; onPointerUp?:(e:React.PointerEvent<HTMLElement>)=>void; onPointerCancel?:(e:React.PointerEvent<HTMLElement>)=>void}) {
   const metadataDuration = videoMetadataDuration(item.metadata);
   // Fullscreen sizes the (rotatable) video stack from the screen box and the
   // clip's own resolution, like the image viewer, so the picture as seen is
@@ -6219,7 +6241,7 @@ function VideoPlayer({item,supported,isFullscreen,onToggleFullscreen,imageZoom,i
   }
   return <div className={`video-box${fittedClip ? " video-fitted" : ""}`} ref={boxRef}>
     {stopped ? <div className="video-stack video-stopped" aria-label="Video stopped" onDoubleClick={onVideoDoubleClick}/> :
-    <div className={`video-stack${imageZoom != null && imageZoom > 1 ? " zoomed-image" : ""}${drag ? " panning-image" : ""}`} style={{...(fittedClip && screenBox ? {position:"absolute", left:(screenBox.width - fittedClip.width) / 2, top:(screenBox.height - fittedClip.height) / 2, width:fittedClip.width, height:fittedClip.height, flex:"none"} : {}), opacity:ready === false ? 0 : 1, transform:`translate(${imagePan?.x ?? 0}px, ${imagePan?.y ?? 0}px) rotate(${imageRotation}deg) scale(${imageZoom ?? 1})`}} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel} onDoubleClick={onVideoDoubleClick}>
+    <div className={`video-stack${imageZoom != null && imageZoom > 1 ? " zoomed-image" : ""}${drag ? " panning-image" : ""}`} style={{...(fittedClip && screenBox ? {position:"absolute", left:(screenBox.width - fittedClip.width) / 2, top:(screenBox.height - fittedClip.height) / 2, width:fittedClip.width, height:fittedClip.height, flex:"none"} : {}), opacity:ready === false ? 0 : 1, transform:`translate(${imagePan?.x ?? 0}px, ${imagePan?.y ?? 0}px) rotate(${imageRotation}deg) scale(${imageZoom ?? 1})${mirrorTransform(imageFlip)}`}} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel} onDoubleClick={onVideoDoubleClick}>
       {renderVideo(active)}
       {transcoded && pending !== null && renderVideo(targetSlot)}
     </div>}
@@ -6651,7 +6673,10 @@ function GeoMap({theme, tileSettings}:{theme:"light"|"dark"|"forest"; tileSettin
   // On Back the last viewer item may come from anywhere (an older visit), so
   // the first candidate that is on this map wins.
   const returnIds = [returnMediaId, returnFolderItem.current.id, urlReturn.key === location.key ? urlReturn.id : null].filter((id): id is ID => id != null);
-  const returnFocus = folderScoped && itemParam == null && returnIds.length > 0 ? {ids:returnIds, key:location.key} : undefined;
+  // Each arrival focuses once; Back/Forward to the same history entry is a new arrival.
+  const arrival = useRef<{key:string; count:number}>({key:"", count:0});
+  if (arrival.current.key !== location.key) arrival.current = {key:location.key, count:arrival.current.count + 1};
+  const returnFocus = folderScoped && itemParam == null && returnIds.length > 0 ? {ids:returnIds, key:`${location.key}#${arrival.current.count}`} : undefined;
   const focused = items.find(item => item.id === Number(query.get("item")));
   const focusedGPS = focused ? parseGPS(focused.gps) : null;
   // "Open on map" links to /map?item=… (no library/folder/favorite scope): show

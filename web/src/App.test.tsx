@@ -3147,7 +3147,7 @@ test("rotate applies immediately but persists only when the panel's Save is pres
   fireEvent.click(await screen.findByLabelText("Show info panel"));
   expect(screen.queryByRole("button", {name:"Save adjustments"})).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", {name:"Save"}));
-  await waitFor(() => expect(mockApi.saveAdjust).toHaveBeenCalledWith(100, {brightness:1, hue:0, saturation:1, gamma:1, contrast:1, rotation:90}));
+  await waitFor(() => expect(mockApi.saveAdjust).toHaveBeenCalledWith(100, {brightness:1, hue:0, saturation:1, gamma:1, contrast:1, rotation:90, flipH:false, flipV:false}));
   expect(mockApi.updateMediaDetails).not.toHaveBeenCalled();
 });
 
@@ -3165,10 +3165,49 @@ test("the panel's main Save also saves moved colour sliders", async () => {
   fireEvent.change(screen.getByLabelText("Media brightness"), {target:{value:"150"}});
   expect(save).toBeEnabled();
   fireEvent.click(save);
-  await waitFor(() => expect(mockApi.saveAdjust).toHaveBeenCalledWith(100, {brightness:1.5, hue:0, saturation:1, gamma:1, contrast:1, rotation:0}));
+  await waitFor(() => expect(mockApi.saveAdjust).toHaveBeenCalledWith(100, {brightness:1.5, hue:0, saturation:1, gamma:1, contrast:1, rotation:0, flipH:false, flipV:false}));
   // Only the sliders changed, so the details are not re-sent.
   expect(mockApi.updateMediaDetails).not.toHaveBeenCalled();
   await waitFor(() => expect(save).toBeDisabled());
+});
+
+test("mirror buttons and H/V keys flip the media as seen on screen and save with the panel", async () => {
+  mockApi.me.mockResolvedValue({id:0, login:"admin", role:"admin"});
+  mockApi.folderEntries.mockResolvedValue({entries:[
+    {id:100, name:"DSC06360.JPG", relativePath:"DSC06360.JPG", type:"media", media:{id:100, folderId:20, relativePath:"DSC06360.JPG", name:"DSC06360.JPG", kind:"image", mimeType:"image/jpeg", size:10, metadata:{}, gps:"", takenAt:""}}
+  ], chain: []});
+  render(<MemoryRouter initialEntries={["/library/1/view/20?item=100"]}><App/></MemoryRouter>);
+  const img = await screen.findByRole("img", {name:"DSC06360.JPG"});
+  await waitFor(() => expect(img).toHaveStyle({opacity:"1"}));
+  const mirrorH = screen.getByRole("button", {name:"Mirror horizontally"});
+  fireEvent.click(mirrorH);
+  expect(img).toHaveStyle({transform:"translate(0px, 0px) rotate(0deg) scale(1) scale(-1, 1)"});
+  expect(mirrorH).toHaveAttribute("aria-pressed", "true");
+  fireEvent.keyDown(document.body, {key:"h"});
+  expect(img).toHaveStyle({transform:"translate(0px, 0px) rotate(0deg) scale(1)"});
+  // After a quarter turn a left-right mirror flips the media's own top-bottom.
+  fireEvent.click(screen.getByRole("button", {name:"Rotate media"}));
+  fireEvent.click(mirrorH);
+  expect(img).toHaveStyle({transform:"translate(0px, 0px) rotate(90deg) scale(1) scale(1, -1)"});
+  expect(mirrorH).toHaveAttribute("aria-pressed", "true");
+  fireEvent.keyDown(document.body, {key:"v"});
+  expect(img).toHaveStyle({transform:"translate(0px, 0px) rotate(90deg) scale(1) scale(-1, -1)"});
+  expect(mockApi.saveAdjust).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByLabelText("Show info panel"));
+  fireEvent.click(screen.getByRole("button", {name:"Save"}));
+  await waitFor(() => expect(mockApi.saveAdjust).toHaveBeenCalledWith(100, {brightness:1, hue:0, saturation:1, gamma:1, contrast:1, rotation:90, flipH:true, flipV:true}));
+});
+
+test("a saved mirror is applied when the media opens", async () => {
+  mockApi.me.mockResolvedValue({id:0, login:"admin", role:"admin"});
+  mockApi.folderEntries.mockResolvedValue({entries:[
+    {id:100, name:"DSC06360.JPG", relativePath:"DSC06360.JPG", type:"media", media:{id:100, folderId:20, relativePath:"DSC06360.JPG", name:"DSC06360.JPG", kind:"image", mimeType:"image/jpeg", size:10, metadata:{}, gps:"", takenAt:""}}
+  ], chain: []});
+  mockApi.getAdjust.mockResolvedValue({brightness:1, hue:0, saturation:1, gamma:1, contrast:1, rotation:0, flipH:false, flipV:true});
+  render(<MemoryRouter initialEntries={["/library/1/view/20?item=100"]}><App/></MemoryRouter>);
+  const img = await screen.findByRole("img", {name:"DSC06360.JPG"});
+  await waitFor(() => expect(img).toHaveStyle({transform:"translate(0px, 0px) rotate(0deg) scale(1) scale(1, -1)"}));
+  expect(screen.getByRole("button", {name:"Mirror vertically"})).toHaveAttribute("aria-pressed", "true");
 });
 
 test("ctrl+click and the L/R keys rotate counter-clockwise or clockwise", async () => {

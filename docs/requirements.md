@@ -47,6 +47,7 @@ via `sh deploy/start.sh e2e`.
 ## Media viewer
 
 - Opens from any surface preserving context (folder range, root/kind/GPS scope, favorites origin chain via `?fav=`, map selections via `?list=`).
+- Images and videos in the viewer can be rotated (↻, Ctrl rotates left; L/R keys) and mirrored left–right (⇆, H key) or top–bottom (⇅, V key) as seen on screen; the buttons sit together under the zoom controls. Rotation and mirroring apply at once, are saved per media with the info panel's Save (with the colour adjustments, `flipH`/`flipV` in `/media/{id}/adjust`) and are cleared by Reset; the source file is never changed.
 - Images: zoom/pan (zoom 50%–3000%). Videos: direct play when browser codecs allow, otherwise FFmpeg transcode to the user's chosen fallback codec (h264/h265/vp9); server-side seek offset support.
 - Fullscreen control for videos; keyboard arrows page within the active range only.
 - Notes: a media card (Folders, Timeline, Favorites; tile and list) with notes shows a 📝 button (tile: left, under the selection checkbox) that opens the notes in a popover; it closes on an outside click, Escape or ×. On the map, the cluster/area list panel shows a `📝 N` button when any of its items has notes, opening one popover with every note (item name, date, text) in the panel's order.

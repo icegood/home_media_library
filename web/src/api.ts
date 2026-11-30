@@ -335,6 +335,8 @@ export interface MediaAdjust {
   gamma:number;
   contrast:number;
   rotation:number;
+  flipH?:boolean;
+  flipV?:boolean;
 }
 
 export type MapTileSource = "osm" | "esri" | "esri:satellite" | "carto" | "carto:voyager" | "carto:light" | "carto:dark" | "mapy:basic" | "mapy:outdoor" | "mapy:winter" | "mapy:aerial";

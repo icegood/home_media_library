@@ -2613,7 +2613,7 @@ func TestMediaAdjustDefaultsPersistAndClamp(t *testing.T) {
 	}
 
 	// PUT custom
-	body, _ := json.Marshal(domain.MediaAdjust{Brightness: 1.5, Hue: -30, Saturation: 0.8, Gamma: 1.2, Contrast: 1.3, Rotation: 90})
+	body, _ := json.Marshal(domain.MediaAdjust{Brightness: 1.5, Hue: -30, Saturation: 0.8, Gamma: 1.2, Contrast: 1.3, Rotation: 90, FlipV: true})
 	saved := request(f.handler, http.MethodPut, base, alice, body)
 	if saved.Code != http.StatusOK {
 		t.Fatalf("put status = %d: %s", saved.Code, saved.Body)
@@ -2623,7 +2623,7 @@ func TestMediaAdjustDefaultsPersistAndClamp(t *testing.T) {
 	if err := json.Unmarshal(fetched.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Brightness != 1.5 || got.Hue != -30 || got.Saturation != 0.8 || got.Gamma != 1.2 || got.Contrast != 1.3 || got.Rotation != 90 {
+	if got.Brightness != 1.5 || got.Hue != -30 || got.Saturation != 0.8 || got.Gamma != 1.2 || got.Contrast != 1.3 || got.Rotation != 90 || got.FlipH || !got.FlipV {
 		t.Fatalf("saved mismatch: %+v", got)
 	}
 

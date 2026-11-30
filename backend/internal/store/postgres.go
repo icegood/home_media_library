@@ -1554,8 +1554,8 @@ func (s *Postgres) MediaAdjust(ctx context.Context, mediaID int) (domain.MediaAd
 		return domain.MediaAdjust{}, err
 	}
 	var adjust domain.MediaAdjust
-	err := s.db.QueryRowContext(ctx, `SELECT brightness, hue, saturation, gamma, contrast, rotation FROM video_adjust WHERE media_id = $1`, mediaID).
-		Scan(&adjust.Brightness, &adjust.Hue, &adjust.Saturation, &adjust.Gamma, &adjust.Contrast, &adjust.Rotation)
+	err := s.db.QueryRowContext(ctx, `SELECT brightness, hue, saturation, gamma, contrast, rotation, flip_h, flip_v FROM video_adjust WHERE media_id = $1`, mediaID).
+		Scan(&adjust.Brightness, &adjust.Hue, &adjust.Saturation, &adjust.Gamma, &adjust.Contrast, &adjust.Rotation, &adjust.FlipH, &adjust.FlipV)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.DefaultMediaAdjust(), nil
 	}
@@ -1569,9 +1569,9 @@ func (s *Postgres) SaveMediaAdjust(ctx context.Context, mediaID int, adjust doma
 	if _, err := s.Media(ctx, mediaID); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO video_adjust(media_id, brightness, hue, saturation, gamma, contrast, rotation) VALUES($1, $2, $3, $4, $5, $6, $7)
-		ON CONFLICT(media_id) DO UPDATE SET brightness = EXCLUDED.brightness, hue = EXCLUDED.hue, saturation = EXCLUDED.saturation, gamma = EXCLUDED.gamma, contrast = EXCLUDED.contrast, rotation = EXCLUDED.rotation`,
-		mediaID, adjust.Brightness, adjust.Hue, adjust.Saturation, adjust.Gamma, adjust.Contrast, adjust.Rotation)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO video_adjust(media_id, brightness, hue, saturation, gamma, contrast, rotation, flip_h, flip_v) VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		ON CONFLICT(media_id) DO UPDATE SET brightness = EXCLUDED.brightness, hue = EXCLUDED.hue, saturation = EXCLUDED.saturation, gamma = EXCLUDED.gamma, contrast = EXCLUDED.contrast, rotation = EXCLUDED.rotation, flip_h = EXCLUDED.flip_h, flip_v = EXCLUDED.flip_v`,
+		mediaID, adjust.Brightness, adjust.Hue, adjust.Saturation, adjust.Gamma, adjust.Contrast, adjust.Rotation, adjust.FlipH, adjust.FlipV)
 	return err
 }
 
