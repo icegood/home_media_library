@@ -1086,10 +1086,10 @@ function LibraryDialog({library, onClose}:{library:Library; onClose:()=>void}) {
       setBusy(false);
     }
   }
-  async function refreshThumbs(recreateExisting:boolean) {
+  async function refreshThumbs(recreateExisting:boolean, foldersOnly?:boolean) {
     setBusy(true); setError("");
     try {
-      await api.createThumbnails(library.id, {recreateExisting});
+      await api.createThumbnails(library.id, {recreateExisting, foldersOnly});
       setRefreshing("");
       setNotice(recreateExisting ? "Thumbnail recreation started in background." : "Thumbnail creation for missing thumbnails started in background.");
     } catch (cause) {
@@ -1155,7 +1155,7 @@ function LibraryDialog({library, onClose}:{library:Library; onClose:()=>void}) {
     </div>
     {pickingRoot != null && <DirectoryPickerModal title="Choose root folder" filesystem={filesystem} error={filesystemError} onOpen={path => openPicker(pickingRoot, path)} onSelect={selectPickerPath} onSelectMany={selectPickerPaths} onClose={closePicker}/>}
     {movingRoot && <MoveRootModal library={library} oldPath={movingRoot} onMoved={(updated, result) => { applyLibrary(updated); setNotice(`Updated ${result.folders} folder paths and ${result.media} media paths. No scan was started.`); }} onClose={() => setMovingRoot(null)}/>}
-    {refreshing === "thumbs" && <ThumbnailRefreshModal title={library.name} busy={busy} error={error} onClose={() => setRefreshing("")} onRefresh={recreateExisting => void refreshThumbs(recreateExisting)}/>}
+    {refreshing === "thumbs" && <ThumbnailRefreshModal title={library.name} busy={busy} error={error} onClose={() => setRefreshing("")} onRefresh={(recreateExisting, foldersOnly) => void refreshThumbs(recreateExisting, foldersOnly)}/>}
     {refreshing === "metadata" && <MetadataRefreshModal title={library.name} busy={busy} error={error} onClose={() => setRefreshing("")} onRefresh={(recreateExisting, updateGps, updateTakenAt) => void refreshMetadata(recreateExisting, updateGps, updateTakenAt)}/>}
   </div>;
 }
@@ -2486,7 +2486,7 @@ function LibraryTile({item}:{item:Library}) {
   </div>;
 }
 
-function ThumbnailRefreshModal({title,busy,error,onClose,onRefresh}:{title:string; busy:boolean; error:string; onClose:()=>void; onRefresh:(recreateExisting:boolean)=>void}) {
+function ThumbnailRefreshModal({title,busy,error,onClose,onRefresh}:{title:string; busy:boolean; error:string; onClose:()=>void; onRefresh:(recreateExisting:boolean, foldersOnly?:boolean)=>void}) {
   return <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={`Refresh thumbnails ${title}`} onClick={event => closeOnBackdropClick(event, onClose)}>
     <div className="card settings modal">
       <div className="panel-title"><h2>{`Refresh thumbnails: ${title}`}</h2><button type="button" onClick={onClose}>Close</button></div>
@@ -2495,6 +2495,7 @@ function ThumbnailRefreshModal({title,busy,error,onClose,onRefresh}:{title:strin
       <div className="action-row">
         <button type="button" disabled={busy} onClick={() => onRefresh(false)}>Missing only</button>
         <button type="button" className="secondary" disabled={busy} onClick={() => onRefresh(true)}>Recreate existing</button>
+        <button type="button" className="secondary" disabled={busy} title="Rebuild folder covers and keep photo and video thumbnails" onClick={() => onRefresh(true, true)}>Recreate folder covers only</button>
       </div>
     </div>
   </div>;
@@ -3955,10 +3956,10 @@ function FolderEntry({entry, view, libraryId, priority, onOpenFolder, selectedFo
       setRefreshing(false);
     }
   }
-  async function refreshFolderThumbnails(recreateExisting:boolean) {
+  async function refreshFolderThumbnails(recreateExisting:boolean, foldersOnly?:boolean) {
     setRefreshing(true); setThumbnailError("");
     try {
-      await api.createThumbnails(libraryId, {recreateExisting, rootId:entry.id});
+      await api.createThumbnails(libraryId, {recreateExisting, foldersOnly, rootId:entry.id});
       setThumbnailOptionsOpen(false);
     } catch (cause) {
       setThumbnailError((cause as Error).message);
@@ -5926,7 +5927,8 @@ function videoPlaybackReport(item:Media, supported:string[]): {mode:"original"|"
 
 // Formats the browser failed to play directly this session (container, codecs,
 // profile, pixel format): the next file of the same format is transcoded at once.
-const DIRECT_PLAY_FAILURES_KEY = "media-library-direct-play-failures";
+// (v2: the first list also held formats whose file was merely unavailable.)
+const DIRECT_PLAY_FAILURES_KEY = "media-library-direct-play-failures-v2";
 
 function directPlayFailures():Set<string> {
   try { return new Set(JSON.parse(sessionStorage.getItem(DIRECT_PLAY_FAILURES_KEY) ?? "[]") as string[]); } catch { return new Set(); }
@@ -5950,12 +5952,6 @@ function videoFormatKey(item:Media) {
   const audio = streams.find(stream => stream.codec_type === "audio");
   const mime = (item.mimeType || "").split(";")[0].trim().toLowerCase();
   return [mime, video?.codec_name ?? "", video?.profile ?? "", video?.pix_fmt ?? "", audio?.codec_name ?? ""].join("|");
-}
-
-// The source video codec in the names the server's `codecs` list uses.
-function sourceCodecOf(item:Media) {
-  const name = ffprobeStreams(item).find(stream => stream.codec_type === "video")?.codec_name ?? "";
-  return name === "hevc" ? "h265" : name;
 }
 
 function hasVideoStream(item:Media) {
@@ -6031,9 +6027,24 @@ function VideoPlayer({item,supported,isFullscreen,onToggleFullscreen,imageZoom,i
   const tryOriginal = !directFailed && (report.mode === "original" || browserMayOpenContainer(item.mimeType));
   const transcoded = !tryOriginal;
   const playback = directFailed ? {mode:"transcoded" as const, reasons:[...report.reasons, "Your browser could not play the original file."]} : report;
-  function fallBackToTranscode() {
+  const [loadError, setLoadError] = useState("");
+  const checkingError = useRef(false);
+  // A missing file, an expired login or a restarting server raises the same
+  // <video> error as an undecodable file. Only the latter is a reason to
+  // transcode; otherwise the server's answer is shown and Play tries again.
+  async function onPlaybackError(video:HTMLVideoElement) {
+    if (transcoded || checkingError.current) return;
+    const networkError = video.error?.code === 2; // MEDIA_ERR_NETWORK
+    checkingError.current = true;
+    const problem = await api.originalVideoProblem(item.id);
+    checkingError.current = false;
+    if (!video.isConnected) return;
+    if (problem) { setLoadError(problem); setPlaying(false); return; }
+    fallBackToTranscode(!networkError);
+  }
+  function fallBackToTranscode(remember = true) {
     if (transcoded) return;
-    rememberDirectPlayFailure(formatKey);
+    if (remember) rememberDirectPlayFailure(formatKey);
     const resume = Math.floor(current);
     setOffsets([resume, resume]);
     setActive(0);
@@ -6128,6 +6139,7 @@ function VideoPlayer({item,supported,isFullscreen,onToggleFullscreen,imageZoom,i
     if (stopped) { replay(); return; }
     const video = activeVideo();
     if (!video) return;
+    if (video.error) { setLoadError(""); setPlaying(true); video.load(); void video.play()?.catch(() => { /* onError reports it */ }); return; }
     if (video.paused) void video.play();
     else video.pause();
   }
@@ -6215,7 +6227,7 @@ function VideoPlayer({item,supported,isFullscreen,onToggleFullscreen,imageZoom,i
     const isActive = active === slot;
     const offset = offsets[slot];
     const filterStyle = { filter: applyAdjust(adjust) };
-    return <video key={`slot-${slot}-${offset}`} ref={slotRefs[slot]} src={transcoded ? api.playbackUrl(item.id, directFailed ? supported.filter(codec => codec !== sourceCodecOf(item)) : supported, offset) : api.playbackUrl(item.id, supported, 0, true)} poster={api.thumbnailUrl(item.id, 0)}
+    return <video key={`slot-${slot}-${offset}`} ref={slotRefs[slot]} src={directFailed ? api.playbackUrl(item.id, supported, offset, false, true) : transcoded ? api.playbackUrl(item.id, supported, offset) : api.playbackUrl(item.id, supported, 0, true)} poster={api.thumbnailUrl(item.id, 0)}
       style={isActive ? filterStyle : {...filterStyle, visibility:"hidden", position:"absolute", top:0, left:0, width:"100%"}}
       preload="auto" muted={!isActive || muted} autoPlay={isActive && playing} playsInline
       onCanPlay={() => {
@@ -6231,7 +6243,7 @@ function VideoPlayer({item,supported,isFullscreen,onToggleFullscreen,imageZoom,i
           try { void el.play(); } catch { /* ignore */ }
         } else el.pause();
       }}
-      onError={() => { if (isActive) fallBackToTranscode(); }}
+      onError={event => { if (isActive) void onPlaybackError(event.currentTarget); }}
       onLoadedMetadata={event => { const clip = event.currentTarget; if (isActive && !transcoded && hasVideoStream(item) && clip.videoWidth === 0) { fallBackToTranscode(); return; } if (isActive && clip.videoWidth > 0 && clip.videoHeight > 0) setClipSize({width:clip.videoWidth, height:clip.videoHeight}); const reported = clip.duration; if (!(metadataDuration > 0) && Number.isFinite(reported) && reported > 0) setDuration(reported); }}
       onTimeUpdate={event => { if (!isActive || seekPending.current) return; if (!transcoded && decodesNoFrames(event.currentTarget)) { fallBackToTranscode(); return; } const position = offset + event.currentTarget.currentTime; setCurrent(duration > 0 ? Math.min(position, duration) : position); }}
       onPlay={isActive ? () => setPlaying(true) : undefined}
@@ -6240,6 +6252,7 @@ function VideoPlayer({item,supported,isFullscreen,onToggleFullscreen,imageZoom,i
     </video>;
   }
   return <div className={`video-box${fittedClip ? " video-fitted" : ""}`} ref={boxRef}>
+    <ErrorPopup message={loadError} onClose={() => setLoadError("")}/>
     {stopped ? <div className="video-stack video-stopped" aria-label="Video stopped" onDoubleClick={onVideoDoubleClick}/> :
     <div className={`video-stack${imageZoom != null && imageZoom > 1 ? " zoomed-image" : ""}${drag ? " panning-image" : ""}`} style={{...(fittedClip && screenBox ? {position:"absolute", left:(screenBox.width - fittedClip.width) / 2, top:(screenBox.height - fittedClip.height) / 2, width:fittedClip.width, height:fittedClip.height, flex:"none"} : {}), opacity:ready === false ? 0 : 1, transform:`translate(${imagePan?.x ?? 0}px, ${imagePan?.y ?? 0}px) rotate(${imageRotation}deg) scale(${imageZoom ?? 1})${mirrorTransform(imageFlip)}`}} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel} onDoubleClick={onVideoDoubleClick}>
       {renderVideo(active)}

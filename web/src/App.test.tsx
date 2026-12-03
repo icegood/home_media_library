@@ -1182,6 +1182,9 @@ test("library edit dialog exposes root, rights and refresh actions", async () =>
   fireEvent.click(within(dialog).getByRole("button", {name:"Refresh thumbnails…"}));
   fireEvent.click(await screen.findByRole("button", {name:"Recreate existing"}));
   await waitFor(() => expect(mockApi.createThumbnails).toHaveBeenCalledWith(1, {recreateExisting:true}));
+  fireEvent.click(within(dialog).getByRole("button", {name:"Refresh thumbnails…"}));
+  fireEvent.click(await screen.findByRole("button", {name:"Recreate folder covers only"}));
+  await waitFor(() => expect(mockApi.createThumbnails).toHaveBeenCalledWith(1, {recreateExisting:true, foldersOnly:true}));
   fireEvent.click(within(dialog).getByRole("button", {name:"Refresh metadata…"}));
   expect(await screen.findByRole("dialog", {name:"Refresh metadata Family"})).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", {name:"Refresh"}));
@@ -1509,6 +1512,10 @@ test("library browser renders folder entries", async () => {
   expect(await screen.findByRole("dialog", {name:"Refresh thumbnails Photos"})).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", {name:"Missing only"}));
   await waitFor(() => expect(mockApi.createThumbnails).toHaveBeenCalledWith(1, {recreateExisting:false, rootId:20}));
+  fireEvent.click(await screen.findByLabelText("Folder menu Photos"));
+  fireEvent.click(await screen.findByRole("menuitem", {name:"Refresh thumbnails…"}));
+  fireEvent.click(await screen.findByRole("button", {name:"Recreate folder covers only"}));
+  await waitFor(() => expect(mockApi.createThumbnails).toHaveBeenCalledWith(1, {recreateExisting:true, foldersOnly:true, rootId:20}));
   fireEvent.click(screen.getByLabelText("Folder menu Photos"));
   await waitFor(() => expect(mockApi.folderStats).toHaveBeenCalledWith(1, 20));
   await waitFor(() => expect(document.body.querySelector(".folder-stats-inline")).toBeInTheDocument());
@@ -3345,14 +3352,13 @@ test("a video the codec probes reject is still tried as the original file and fa
     await waitFor(() => expect(video().getAttribute("src")).toBe("/api/v1/media/100/play?codecs=h264&direct=1"));
     expect(screen.getByText("Direct play")).toBeInTheDocument();
     fireEvent.error(video());
-    // The fallback leaves out the codec that failed, so the server transcodes.
-    await waitFor(() => expect(video().getAttribute("src")).toBe("/api/v1/media/100/play?codecs=h264"));
+    await waitFor(() => expect(video().getAttribute("src")).toBe("/api/v1/media/100/play?codecs=h264&transcode=1"));
     expect(screen.getByRole("button", {name:/Transcoded/})).toBeInTheDocument();
     // The next file of the same format goes to the transcode at once.
     fireEvent.click(screen.getByRole("button", {name:"Next media"}));
-    await waitFor(() => expect(video().getAttribute("src")).toBe("/api/v1/media/101/play?codecs=h264"));
+    await waitFor(() => expect(video().getAttribute("src")).toBe("/api/v1/media/101/play?codecs=h264&transcode=1"));
   } finally {
-    sessionStorage.removeItem("media-library-direct-play-failures");
+    sessionStorage.removeItem("media-library-direct-play-failures-v2");
     HTMLVideoElement.prototype.canPlayType = originalCanPlayType;
   }
 });
@@ -3381,7 +3387,7 @@ test("transcode badge dropdown explains which parts are incompatible", async () 
     fireEvent.click(badge);
     expect(screen.queryByText("Why transcoded?")).not.toBeInTheDocument();
   } finally {
-    sessionStorage.removeItem("media-library-direct-play-failures");
+    sessionStorage.removeItem("media-library-direct-play-failures-v2");
     HTMLVideoElement.prototype.canPlayType = originalCanPlayType;
   }
 });
@@ -3395,6 +3401,40 @@ async function renderDirectPlayVideo() {
   render(<MemoryRouter initialEntries={["/library/1/view/20?item=100"]}><App/></MemoryRouter>);
   await screen.findByLabelText("Seek video");
 }
+
+test("a video whose file is unavailable shows the server's error and is not taken for an undecodable format", async () => {
+  const originalCanPlayType = HTMLVideoElement.prototype.canPlayType;
+  HTMLVideoElement.prototype.canPlayType = () => "maybe";
+  mockApi.originalVideoProblem.mockResolvedValueOnce("media file unavailable");
+  try {
+    await renderDirectPlayVideo();
+    const video = document.querySelector(".video-stack video") as HTMLVideoElement;
+    fireEvent.error(video);
+    expect(await screen.findByText("media file unavailable")).toBeInTheDocument();
+    expect(screen.getByText("Direct play")).toBeInTheDocument();
+    expect(video.getAttribute("src")).toContain("&direct=1");
+    expect(screen.getByRole("button", {name:"Play"})).toBeInTheDocument();
+    expect(sessionStorage.getItem("media-library-direct-play-failures-v2")).toBeNull();
+  } finally {
+    HTMLVideoElement.prototype.canPlayType = originalCanPlayType;
+  }
+});
+
+test("an H.264 file the browser cannot decode is transcoded with H.264 still advertised", async () => {
+  const originalCanPlayType = HTMLVideoElement.prototype.canPlayType;
+  HTMLVideoElement.prototype.canPlayType = () => "maybe";
+  try {
+    await renderDirectPlayVideo();
+    fireEvent.error(document.querySelector(".video-stack video") as HTMLVideoElement);
+    await screen.findByRole("button", {name:/Transcoded/});
+    const src = document.querySelector(".video-stack video")!.getAttribute("src")!;
+    expect(src).toContain("codecs=h264");
+    expect(src).toContain("&transcode=1");
+  } finally {
+    sessionStorage.removeItem("media-library-direct-play-failures-v2");
+    HTMLVideoElement.prototype.canPlayType = originalCanPlayType;
+  }
+});
 
 test("video player shows a green direct play badge when the video can be direct-played", async () => {
   const originalCanPlayType = HTMLVideoElement.prototype.canPlayType;

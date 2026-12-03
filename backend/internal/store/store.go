@@ -41,7 +41,6 @@ type Store interface {
 	FavoriteViewStats(ctx context.Context, userID, viewID int, admin bool) (domain.KindStats, error)
 	Folder(ctx context.Context, id int) (domain.MediaFolder, error)
 	FolderChain(ctx context.Context, libraryID, folderID int) ([]domain.MediaFolder, error)
-	FoldersByIDs(ctx context.Context, ids []int) (map[int]domain.MediaFolder, error)
 	// HiddenFolders lists folders hidden from their parent (show_as_child =
 	// false): left out of the parent's folder list, timelines, maps and stats,
 	// and unreadable for non-admins.
@@ -93,14 +92,15 @@ type Store interface {
 	FoldersForLibrary(ctx context.Context, libraryID int) ([]domain.MediaFolder, error)
 	FoldersForSubtree(ctx context.Context, folderID int) ([]domain.MediaFolder, error)
 	RootPathForFolder(ctx context.Context, folderID int) string
-	ThumbnailCleanupRefsForLibrary(ctx context.Context, libraryID int) (domain.ThumbnailCleanupRefs, error)
 	UpdateMediaMetadata(ctx context.Context, id int, metadata map[string]any, gps string, takenAt string, metadataError string, opts domain.MetadataWriteOptions) error
 	SetMediaActionError(ctx context.Context, id int, action, message string) error
-	PruneFolder(ctx context.Context, rootFolderID int, keepFolders, keepMedia map[int]bool) error
+	// PruneFolder, UpdateLibrary and DeleteLibrary return the thumbnails of the
+	// media and folders they removed, so the caller can delete the files.
+	PruneFolder(ctx context.Context, rootFolderID int, keepFolders, keepMedia map[int]bool) (domain.ThumbnailCleanupRefs, error)
 	CreateLibrary(ctx context.Context, library domain.Library) (domain.Library, error)
-	UpdateLibrary(ctx context.Context, library domain.Library) error
+	UpdateLibrary(ctx context.Context, library domain.Library) (domain.ThumbnailCleanupRefs, error)
 	MoveLibraryPath(ctx context.Context, libraryID int, oldPath, newPath string) (domain.LibraryPathMoveResult, error)
-	DeleteLibrary(ctx context.Context, id int) error
+	DeleteLibrary(ctx context.Context, id int) (domain.ThumbnailCleanupRefs, error)
 	LibraryAccess(ctx context.Context, libraryID int) ([]domain.LibraryUserAccess, error)
 	SetAccess(ctx context.Context, libraryID, userID int, allowed bool) error
 	UpsertFolder(ctx context.Context, folder domain.MediaFolder) (domain.MediaFolder, error)

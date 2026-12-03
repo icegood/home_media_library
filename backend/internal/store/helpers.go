@@ -62,6 +62,45 @@ func dedupeInts(ids []int) []int {
 	return out
 }
 
+// deleteThumbnailRows runs a DELETE FROM thumbnails ... RETURNING media_id,
+// thumbnail_index and returns the removed rows. Thumbnails are deleted ahead of
+// their media instead of by its cascade, which could not report them.
+func deleteThumbnailRows(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]domain.ThumbnailRef, error) {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var refs []domain.ThumbnailRef
+	for rows.Next() {
+		var ref domain.ThumbnailRef
+		if err := rows.Scan(&ref.MediaID, &ref.Index); err != nil {
+			return nil, err
+		}
+		refs = append(refs, ref)
+	}
+	return refs, rows.Err()
+}
+
+// deleteFolderCoverRows is deleteThumbnailRows for a DELETE FROM
+// folder_thumbnail_files ... RETURNING folder_id.
+func deleteFolderCoverRows(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]int, error) {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var folders []int
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		folders = append(folders, id)
+	}
+	return folders, rows.Err()
+}
+
 // hiddenFoldersSQL lists folders hidden from their parent (show_as_child =
 // false) with the library whose root contains them; plain SQL valid for both
 // SQLite and Postgres.

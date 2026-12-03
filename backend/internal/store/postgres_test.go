@@ -243,7 +243,7 @@ func TestPostgresCreateLibraryRejectsNestedRoots(t *testing.T) {
 		t.Fatal(err)
 	}
 	library.Roots = append(library.Roots, domain.LibraryRoot{ID: domain.InvalidID, Path: filepath.Join(root, "trips")})
-	if err := repository.UpdateLibrary(ctx, library); !errors.Is(err, store.ErrNestedRoot) {
+	if _, err := repository.UpdateLibrary(ctx, library); !errors.Is(err, store.ErrNestedRoot) {
 		t.Fatalf("UpdateLibrary nested roots err = %v, want ErrNestedRoot", err)
 	}
 	loaded, err := repository.Library(ctx, library.ID)
@@ -416,11 +416,11 @@ func TestPostgresLibraryNamesAreUniqueCaseInsensitive(t *testing.T) {
 		t.Fatal(err)
 	}
 	second.Name = "PHOTOS"
-	if err := repository.UpdateLibrary(context.Background(), second); err != store.ErrConflict {
+	if _, err := repository.UpdateLibrary(context.Background(), second); err != store.ErrConflict {
 		t.Fatalf("duplicate rename error = %v, want ErrConflict", err)
 	}
 	first.Name = " photos "
-	if err := repository.UpdateLibrary(context.Background(), first); err != nil {
+	if _, err := repository.UpdateLibrary(context.Background(), first); err != nil {
 		t.Fatalf("same library rename with different casing should be allowed: %v", err)
 	}
 }
@@ -532,7 +532,7 @@ func TestPostgresLibraryWatchIsPerLibrary(t *testing.T) {
 		}
 	}
 	stored.Watch = false
-	if err := repository.UpdateLibrary(context.Background(), stored); err != nil {
+	if _, err := repository.UpdateLibrary(context.Background(), stored); err != nil {
 		t.Fatal(err)
 	}
 	watched, err = repository.WatchedRoots(context.Background())
@@ -585,7 +585,7 @@ func TestPostgresDeleteLibraryRemovesOnlyUnsharedMedia(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := repository.DeleteLibrary(context.Background(), first.ID); err != nil {
+	if _, err := repository.DeleteLibrary(context.Background(), first.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := repository.Media(context.Background(), sharedMedia.ID); err != nil {
@@ -658,7 +658,7 @@ func TestPostgresFavoriteViewsAndRelativePaths(t *testing.T) {
 	}
 }
 
-func TestPostgresMediaBatchAndFoldersByIDs(t *testing.T) {
+func TestPostgresMediaBatch(t *testing.T) {
 	repository := openPostgres(t, true)
 	root := filepath.Join(t.TempDir(), "photos")
 	library := domain.Library{ID: domain.InvalidID, Name: "Photos", Roots: []domain.LibraryRoot{{ID: domain.InvalidID, Path: root}}}
@@ -701,16 +701,6 @@ func TestPostgresMediaBatchAndFoldersByIDs(t *testing.T) {
 	}
 	if empty, err := repository.MediaBatch(context.Background(), nil); err != nil || len(empty) != 0 {
 		t.Fatalf("MediaBatch(nil) = %#v, err=%v", empty, err)
-	}
-	folders, err := repository.FoldersByIDs(context.Background(), []int{subfolder.ID, library.Roots[0].ID, subfolder.ID, 999999})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(folders) != 2 || folders[subfolder.ID].Path != filepath.Join(root, "Camera") || folders[library.Roots[0].ID].Name == "" {
-		t.Fatalf("FoldersByIDs = %#v", folders)
-	}
-	if empty, err := repository.FoldersByIDs(context.Background(), nil); err != nil || len(empty) != 0 {
-		t.Fatalf("FoldersByIDs(nil) = %#v, err=%v", empty, err)
 	}
 }
 
@@ -802,9 +792,42 @@ func TestPostgresPruneFolderKeepsRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := repository.PruneFolder(context.Background(), library.Roots[0].ID,
-		map[int]bool{}, map[int]bool{kept.ID: true}); err != nil {
+	gone, err := repository.UpsertFolder(context.Background(), domain.MediaFolder{ID: domain.InvalidID, ParentID: library.Roots[0].ID, Path: filepath.Join(root, "Gone"), RelativePath: "Gone"})
+	if err != nil {
 		t.Fatal(err)
+	}
+	for _, thumbnail := range []domain.Thumbnail{{MediaID: media.ID, Index: 0}, {MediaID: media.ID, Index: 1}, {MediaID: kept.ID, Index: 0}} {
+		thumbnail.MIMEType = "image/jpeg"
+		if err := repository.UpsertThumbnail(context.Background(), thumbnail); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []int{folder.ID, gone.ID} {
+		if err := repository.UpsertFolderThumbnail(context.Background(), domain.FolderThumbnail{FolderID: id, MIMEType: "image/jpeg"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed, err := repository.PruneFolder(context.Background(), library.Roots[0].ID,
+		map[int]bool{folder.ID: true}, map[int]bool{kept.ID: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Exactly the thumbnails of what was pruned are reported, for file cleanup.
+	thumbnails := map[domain.ThumbnailRef]bool{}
+	for _, ref := range removed.Media {
+		thumbnails[ref] = true
+	}
+	if len(removed.Media) != 2 || !thumbnails[domain.ThumbnailRef{MediaID: media.ID, Index: 0}] || !thumbnails[domain.ThumbnailRef{MediaID: media.ID, Index: 1}] {
+		t.Fatalf("removed media thumbnails = %#v", removed.Media)
+	}
+	if len(removed.Folders) != 1 || removed.Folders[0] != gone.ID {
+		t.Fatalf("removed folder covers = %#v, want only folder %d", removed.Folders, gone.ID)
+	}
+	if _, err := repository.Thumbnail(context.Background(), kept.ID, 0); err != nil {
+		t.Fatalf("thumbnail of kept media should survive: %v", err)
+	}
+	if _, err := repository.FolderThumbnailFile(context.Background(), folder.ID); err != nil {
+		t.Fatalf("cover of kept folder should survive: %v", err)
 	}
 	if _, err := repository.Media(context.Background(), media.ID); err == nil {
 		t.Fatal("unkept media should be pruned")

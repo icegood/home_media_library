@@ -52,6 +52,21 @@ func TestActiveJobMatchesFolderScopeExactly(t *testing.T) {
 	}
 }
 
+func TestActiveThumbnailJobKeepsFolderCoversApart(t *testing.T) {
+	a := &API{jobs: map[string]*JobStatus{}}
+	a.jobs["covers"] = &JobStatus{ID: "covers", Category: "thumbnail-create", LibraryID: 7, Status: "running", Options: map[string]any{"foldersOnly": true}}
+	if got, ok := a.activeThumbnailJob(7, 0, false); ok {
+		t.Fatalf("full refresh was absorbed by folder-covers job %q", got.ID)
+	}
+	if got, ok := a.activeThumbnailJob(7, 0, true); !ok || got.ID != "covers" {
+		t.Fatalf("second folder-covers request = %q/%v, want covers/true", got.ID, ok)
+	}
+	a.jobs["full"] = &JobStatus{ID: "full", Category: "thumbnail-create", LibraryID: 7, Status: "paused"}
+	if got, ok := a.activeThumbnailJob(7, 0, false); !ok || got.ID != "full" {
+		t.Fatalf("second full request = %q/%v, want full/true", got.ID, ok)
+	}
+}
+
 func TestApplyRenewResume(t *testing.T) {
 	items := []domain.Media{{ID: 1}, {ID: 2}, {ID: 3}}
 	if got := applyRenewResume(items, 0); len(got) != 3 {

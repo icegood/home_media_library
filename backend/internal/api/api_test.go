@@ -602,6 +602,48 @@ func TestDeleteLibraryRemovesOrphanThumbnailFiles(t *testing.T) {
 	}
 }
 
+func TestScanDeletesThumbnailFilesOfVanishedMedia(t *testing.T) {
+	f := setup(t)
+	admin := login(t, f.handler, "admin")
+	ctx := context.Background()
+	vanishedDir := filepath.Join(f.mediaRoot, "family", "2025")
+	mediaThumb := filepath.Join(f.thumbnailDir, "media", "0", fmt.Sprintf("%d_0.jpg", f.photoID))
+	cover := filepath.Join(f.thumbnailDir, "folders", "0", fmt.Sprintf("%d_0.jpg", f.folderID))
+	for _, target := range []string{mediaThumb, cover} {
+		if err := os.MkdirAll(filepath.Dir(target), 0o770); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte("thumb"), 0o660); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.store.UpsertThumbnail(ctx, domain.Thumbnail{MediaID: f.photoID, Index: 0, MIMEType: "image/jpeg"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.UpsertFolderThumbnail(ctx, domain.FolderThumbnail{FolderID: f.folderID, MIMEType: "image/jpeg"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(vanishedDir); err != nil {
+		t.Fatal(err)
+	}
+	response := request(f.handler, http.MethodPost, fmt.Sprintf("/api/v1/admin/libraries/%d/scan", f.libraryID), admin, nil)
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("scan status = %d: %s", response.Code, response.Body)
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		_, mediaErr := os.Stat(mediaThumb)
+		_, coverErr := os.Stat(cover)
+		if errors.Is(mediaErr, os.ErrNotExist) && errors.Is(coverErr, os.ErrNotExist) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("thumbnail files of vanished media were kept: media %v, cover %v", mediaErr, coverErr)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
 func TestScheduledTasksLifecycle(t *testing.T) {
 	f := setup(t)
 	admin := login(t, f.handler, "admin")
@@ -1843,6 +1885,45 @@ func TestMissingThumbnailRefreshLeavesExistingThumbnailsAloneDespiteStoredError(
 	}
 	if updated.ThumbnailError == "" {
 		t.Fatalf("missing-only refresh cleared the stored error statistic of an untouched item: %#v", updated)
+	}
+}
+
+func TestFolderCoversOnlyRefreshKeepsMediaThumbnails(t *testing.T) {
+	f := setup(t)
+	admin := login(t, f.handler, "admin")
+	ctx := context.Background()
+	photo, err := f.store.Media(ctx, f.photoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mediaThumb := filepath.Join(f.thumbnailDir, "media", "0", fmt.Sprintf("%d_0.jpg", f.photoID))
+	cover := filepath.Join(f.thumbnailDir, "folders", "0", fmt.Sprintf("%d_0.jpg", photo.FolderID))
+	for _, target := range []string{mediaThumb, cover} {
+		if err := os.MkdirAll(filepath.Dir(target), 0o770); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte("existing thumb"), 0o660); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.store.UpsertThumbnail(ctx, domain.Thumbnail{MediaID: f.photoID, Index: 0, Path: mediaThumb, MIMEType: "image/jpeg"}); err != nil {
+		t.Fatal(err)
+	}
+	folders, err := f.store.FoldersForLibrary(ctx, f.libraryID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	job := awaitThumbnailJob(t, f, admin, `{"recreateExisting":true,"foldersOnly":true}`)
+
+	if job.Total != len(folders) || job.Processed != job.Total {
+		t.Fatalf("job covered %d/%d items, want only the %d folders", job.Processed, job.Total, len(folders))
+	}
+	if content, err := os.ReadFile(mediaThumb); err != nil || string(content) != "existing thumb" {
+		t.Fatalf("folder-covers refresh touched a media thumbnail: %q %v", content, err)
+	}
+	if content, err := os.ReadFile(cover); err == nil && string(content) == "existing thumb" {
+		t.Fatal("folder-covers refresh kept the old folder cover")
 	}
 }
 

@@ -1920,11 +1920,16 @@ func archiveEntryName(item domain.Media, used map[string]bool) string {
 
 // servesOriginal reports whether /play streams the file unchanged: always for
 // direct=1 (the browser tries the original whatever its codecs and asks for a
-// transcode itself when it cannot decode it), otherwise when the advertised
-// codecs cover the source video with a matching audio codec and container.
+// transcode itself when it cannot decode it), never for transcode=1 (that
+// request, also when the source already has the target codec: the browser may
+// reject only this file's profile), otherwise when the advertised codecs cover
+// the source video with a matching audio codec and container.
 func servesOriginal(query url.Values, sourceCodec transcode.Codec, sourceAudio, mimeType string) bool {
 	if query.Get("direct") == "1" {
 		return true
+	}
+	if query.Get("transcode") == "1" {
+		return false
 	}
 	return codecSet(query.Get("codecs"))[sourceCodec] && transcode.DirectPlayAudioSupported(sourceCodec, sourceAudio) &&
 		transcode.DirectPlayContainerSupported(sourceCodec, mimeType)
@@ -2090,39 +2095,24 @@ func parseIndexedThumbnailName(name string) (int, int, bool) {
 	return id, index, true
 }
 
-func (a *API) cleanupThumbnailRefs(ctx context.Context, refs domain.ThumbnailCleanupRefs) {
+// cleanupThumbnailRefs deletes the files of thumbnails whose rows are gone.
+func (a *API) cleanupThumbnailRefs(refs domain.ThumbnailCleanupRefs) {
 	mediaDirs := map[string]bool{}
-	existingMedia, err := a.mediaForRefs(ctx, refs.Media)
-	if err != nil {
-		applog.Printf(applog.Warn, "could not verify thumbnail media owners, keeping thumbnails: %s", err)
-	} else {
-		for _, ref := range refs.Media {
-			if _, ok := existingMedia[ref.MediaID]; ok {
-				continue
-			}
-			target := a.thumbnailPath(ref.MediaID, ref.Index)
-			if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
-				applog.Printf(applog.Warn, "could not delete thumbnail file %s: %s", target, err)
-				continue
-			}
-			mediaDirs[filepath.Dir(target)] = true
-			applog.Printf(applog.Info, "deleted thumbnail file %s", target)
+	for _, ref := range refs.Media {
+		target := a.thumbnailPath(ref.MediaID, ref.Index)
+		if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+			applog.Printf(applog.Warn, "could not delete thumbnail file %s: %s", target, err)
+			continue
 		}
+		mediaDirs[filepath.Dir(target)] = true
+		applog.Printf(applog.Info, "deleted thumbnail file %s", target)
 	}
 	for dir := range mediaDirs {
 		if err := os.Remove(dir); err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTEMPTY) {
 			applog.Printf(applog.Warn, "could not delete thumbnail folder %s: %s", dir, err)
 		}
 	}
-	existingFolders, err := a.jobStore().FoldersByIDs(ctx, refs.Folders)
-	if err != nil {
-		applog.Printf(applog.Warn, "could not verify folder thumbnail owners, keeping thumbnails: %s", err)
-		return
-	}
 	for _, folderID := range refs.Folders {
-		if _, ok := existingFolders[folderID]; ok {
-			continue
-		}
 		target := a.folderThumbnailPath(folderID)
 		if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
 			applog.Printf(applog.Warn, "could not delete folder thumbnail file %s: %s", target, err)
@@ -2784,10 +2774,9 @@ func (a *API) updateLibrary(w http.ResponseWriter, r *http.Request) {
 	existing.Name = name
 	existing.Roots = roots
 	existing.Watch = watch
-	// Collected before the update: a removed root drops its index, and the
-	// thumbnails of media that no longer exist afterwards are deleted too.
-	thumbnailRefs, refsErr := a.Store.ThumbnailCleanupRefsForLibrary(r.Context(), id)
-	if err := a.Store.UpdateLibrary(r.Context(), existing); err != nil {
+	// A removed root drops its index and, with it, the thumbnail files.
+	removed, err := a.Store.UpdateLibrary(r.Context(), existing)
+	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			problem(w, http.StatusConflict, "library name already exists")
 			return
@@ -2795,9 +2784,7 @@ func (a *API) updateLibrary(w http.ResponseWriter, r *http.Request) {
 		problem(w, 409, err.Error())
 		return
 	}
-	if refsErr == nil {
-		a.cleanupThumbnailRefs(r.Context(), thumbnailRefs)
-	}
+	a.cleanupThumbnailRefs(removed)
 	if a.OnLibrariesChanged != nil {
 		a.OnLibrariesChanged()
 	}
@@ -2869,16 +2856,12 @@ func (a *API) deleteLibrary(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	thumbnailRefs, err := a.Store.ThumbnailCleanupRefsForLibrary(r.Context(), id)
+	removed, err := a.Store.DeleteLibrary(r.Context(), id)
 	if err != nil {
 		problem(w, 404, "library not found")
 		return
 	}
-	if err := a.Store.DeleteLibrary(r.Context(), id); err != nil {
-		problem(w, 404, "library not found")
-		return
-	}
-	a.cleanupThumbnailRefs(r.Context(), thumbnailRefs)
+	a.cleanupThumbnailRefs(removed)
 	if err := a.Store.DeleteScheduledTasksForLibrary(r.Context(), id); err != nil {
 		applog.Printf(applog.Error, "could not remove scheduled tasks for deleted library %d: %v", id, err)
 	}
@@ -2942,6 +2925,7 @@ func (a *API) thumbnailLibrary(w http.ResponseWriter, r *http.Request) {
 	}
 	var input struct {
 		RecreateExisting bool `json:"recreateExisting"`
+		FoldersOnly      bool `json:"foldersOnly"`
 	}
 	if r.Body != nil && r.ContentLength != 0 {
 		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
@@ -2949,7 +2933,7 @@ func (a *API) thumbnailLibrary(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	job := a.startThumbnailJob(library, rootID, input.RecreateExisting)
+	job := a.startThumbnailJob(library, rootID, input.RecreateExisting, input.RecreateExisting && input.FoldersOnly)
 	writeJSON(w, http.StatusAccepted, job)
 }
 
@@ -3201,10 +3185,6 @@ func (a *API) runScanJob(job *JobStatus, library domain.Library, rootID int) err
 			return err
 		}
 	}
-	thumbnailRefs, err := a.storeFor(ctx).ThumbnailCleanupRefsForLibrary(ctx, library.ID)
-	if err != nil {
-		return err
-	}
 	scanner := a.Scanner.WithProgress(func(path string, media bool) error {
 		// The walk (media=false) blocks while the job is paused. Media imports
 		// run on the shared worker pool, which parks paused jobs' work, so they
@@ -3225,7 +3205,7 @@ func (a *API) runScanJob(job *JobStatus, library domain.Library, rootID int) err
 		a.updateJob(job.ID, func(job *JobStatus) { job.Total = total })
 	}).WithPool(job.ID, a.WorkerPool, func() bool {
 		return a.jobPaused(job.ID)
-	})
+	}).WithRemoved(a.cleanupThumbnailRefs)
 	if rootID == 0 {
 		if err := scanner.Scan(ctx, library); err != nil {
 			return err
@@ -3235,19 +3215,35 @@ func (a *API) runScanJob(job *JobStatus, library domain.Library, rootID int) err
 			return err
 		}
 	}
-	a.cleanupThumbnailRefs(ctx, thumbnailRefs)
-	a.startThumbnailJob(library, rootID)
+	a.startThumbnailJob(library, rootID, false, false)
 	return nil
 }
 
-func (a *API) startThumbnailJob(library domain.Library, rootID int, recreateExisting ...bool) JobStatus {
-	if existing, ok := a.activeJob("thumbnail-create", library.ID, rootID); ok {
+// startThumbnailJob starts a thumbnail refresh. foldersOnly limits it to folder
+// covers; media thumbnails are then neither removed nor regenerated.
+func (a *API) startThumbnailJob(library domain.Library, rootID int, recreate, foldersOnly bool) JobStatus {
+	if existing, ok := a.activeThumbnailJob(library.ID, rootID, foldersOnly); ok {
 		return existing
 	}
-	recreate := len(recreateExisting) > 0 && recreateExisting[0]
-	return a.startJob(a.newJob("thumbnail-create", library, rootID, map[string]any{"recreateExisting": recreate, "rootId": rootID}), func(job *JobStatus) error {
-		return a.runThumbnailJob(job, library, rootID, recreate)
+	options := map[string]any{"recreateExisting": recreate, "foldersOnly": foldersOnly, "rootId": rootID}
+	return a.startJob(a.newJob("thumbnail-create", library, rootID, options), func(job *JobStatus) error {
+		return a.runThumbnailJob(job, library, rootID, recreate, foldersOnly)
 	})
+}
+
+// activeThumbnailJob is activeJob for thumbnail refreshes. A folder-covers job
+// must not absorb a full one: the refresh that follows a scan would then never
+// create thumbnails for the new media.
+func (a *API) activeThumbnailJob(libraryID, scopeFolderID int, foldersOnly bool) (JobStatus, bool) {
+	a.jobMu.Lock()
+	defer a.jobMu.Unlock()
+	for _, job := range a.jobs {
+		if job.Category == "thumbnail-create" && job.LibraryID == libraryID && job.ScopeFolderID == scopeFolderID &&
+			(job.Status == "running" || job.Status == "paused") && optionBool(job.Options, "foldersOnly") == foldersOnly {
+			return *job, true
+		}
+	}
+	return JobStatus{}, false
 }
 
 func (a *API) cleanupOrphanThumbnails(w http.ResponseWriter, r *http.Request) {
@@ -3367,7 +3363,7 @@ func (a *API) runOrphanThumbnailCleanupJob(job *JobStatus) error {
 	return nil
 }
 
-func (a *API) runThumbnailJob(job *JobStatus, library domain.Library, rootID int, recreate bool) error {
+func (a *API) runThumbnailJob(job *JobStatus, library domain.Library, rootID int, recreate, foldersOnly bool) error {
 	ctx := a.jobContext(context.Background(), job.ID)
 	var items []domain.Media
 	var folders []domain.MediaFolder
@@ -3387,6 +3383,9 @@ func (a *API) runThumbnailJob(job *JobStatus, library domain.Library, rootID int
 	}
 	if err != nil {
 		return err
+	}
+	if foldersOnly {
+		items = nil
 	}
 	total := 0
 	for _, item := range items {
@@ -3615,8 +3614,9 @@ func (a *API) recoverJobs() {
 			a.startJob(job, func(job *JobStatus) error { return a.runScanJob(job, library, rootID) })
 		case "thumbnail-create":
 			recreate := optionBool(job.Options, "recreateExisting")
+			foldersOnly := optionBool(job.Options, "foldersOnly")
 			rootID := optionInt(job.Options, "rootId")
-			a.startJob(job, func(job *JobStatus) error { return a.runThumbnailJob(job, library, rootID, recreate) })
+			a.startJob(job, func(job *JobStatus) error { return a.runThumbnailJob(job, library, rootID, recreate, foldersOnly) })
 		case "metadata-renew":
 			recreate := optionBool(job.Options, "recreateExisting")
 			updateGps := optionBool(job.Options, "updateGps")
@@ -3936,7 +3936,7 @@ func (a *API) StartScan(library domain.Library) error {
 }
 
 func (a *API) StartThumbnails(library domain.Library) error {
-	a.startThumbnailJob(library, 0)
+	a.startThumbnailJob(library, 0, false, false)
 	return nil
 }
 

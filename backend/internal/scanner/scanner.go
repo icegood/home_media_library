@@ -34,6 +34,25 @@ type Scanner struct {
 	// paused. It is consulted at submit time so work queued while the job is
 	// paused starts parked (and releases workers to other jobs).
 	Paused func() bool
+	// Removed, when set, receives the thumbnails of vanished media and folders
+	// each time a scanned root or folder has been pruned.
+	Removed func(refs domain.ThumbnailCleanupRefs)
+}
+
+func (s Scanner) WithRemoved(removed func(refs domain.ThumbnailCleanupRefs)) Scanner {
+	s.Removed = removed
+	return s
+}
+
+func (s Scanner) prune(ctx context.Context, folderID int, keepFolders, keepMedia map[int]bool) error {
+	refs, err := s.Store.PruneFolder(ctx, folderID, keepFolders, keepMedia)
+	if err != nil {
+		return err
+	}
+	if s.Removed != nil {
+		s.Removed(refs)
+	}
+	return nil
 }
 
 func (s Scanner) WithPool(jobID string, pool *jobpool.Pool, paused func() bool) Scanner {
@@ -205,7 +224,7 @@ func (s Scanner) walk(ctx context.Context, root, start string, startID int) erro
 			if err := s.WorkerPool.Wait(ctx, s.JobID); err != nil {
 				return err
 			}
-			return s.Store.PruneFolder(ctx, startID, seenFolders, seenMedia)
+			return s.prune(ctx, startID, seenFolders, seenMedia)
 		}
 		for _, task := range tasks {
 			if err := ctx.Err(); err != nil {
@@ -223,7 +242,7 @@ func (s Scanner) walk(ctx context.Context, root, start string, startID int) erro
 			seenMediaMu.Unlock()
 		}
 	}
-	return s.Store.PruneFolder(ctx, startID, seenFolders, seenMedia)
+	return s.prune(ctx, startID, seenFolders, seenMedia)
 }
 
 func (s Scanner) importMedia(ctx context.Context, root, filePath string, mimeType string, parentID int) (int, error) {

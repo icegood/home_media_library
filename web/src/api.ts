@@ -85,8 +85,8 @@ export const api = {
   deleteLibrary: (id:ID) => call<void>(`/admin/libraries/${id}`, {method:"DELETE"}),
   scanLibrary: (id:ID, options:{rootId?:ID} = {}) =>
     call<JobStatus>(`/admin/libraries/${id}/scan${options.rootId ? `?root=${options.rootId}` : ""}`, {method:"POST"}),
-  createThumbnails: (id:ID, input:{recreateExisting?:boolean; rootId?:ID} = {}) =>
-    call<JobStatus>(`/admin/libraries/${id}/thumbnails${input.rootId ? `?root=${input.rootId}` : ""}`, {method:"POST", body:JSON.stringify({recreateExisting:input.recreateExisting})}),
+  createThumbnails: (id:ID, input:{recreateExisting?:boolean; foldersOnly?:boolean; rootId?:ID} = {}) =>
+    call<JobStatus>(`/admin/libraries/${id}/thumbnails${input.rootId ? `?root=${input.rootId}` : ""}`, {method:"POST", body:JSON.stringify({recreateExisting:input.recreateExisting, foldersOnly:input.foldersOnly})}),
   cleanupOrphanThumbnails: () => call<JobStatus>("/admin/thumbnails/orphans", {method:"POST"}),
   vacuumDatabase: () => call<JobStatus>("/admin/db/vacuum", {method:"POST"}),
   users: () => call<User[]>("/admin/users"),
@@ -256,8 +256,21 @@ export const api = {
   },
   // direct asks for the original file whatever its codecs (the viewer tries
   // it first and falls back to a transcode when the browser cannot play it).
-  playbackUrl: (id:ID, codecs:string[], start = 0, direct = false) =>
-    authUrl(`/media/${id}/play?codecs=${encodeURIComponent(codecs.join(","))}${direct ? "&direct=1" : start > 0 ? `&start=${start}` : ""}`)
+  // forceTranscode asks for a transcode even of a source with supported codecs.
+  playbackUrl: (id:ID, codecs:string[], start = 0, direct = false, forceTranscode = false) =>
+    authUrl(`/media/${id}/play?codecs=${encodeURIComponent(codecs.join(","))}${direct ? "&direct=1" : `${forceTranscode ? "&transcode=1" : ""}${start > 0 ? `&start=${start}` : ""}`}`),
+  // Why the server does not deliver the original video ("" when it does): a
+  // <video> error alone does not tell a missing file from an undecodable one.
+  async originalVideoProblem(id:ID):Promise<string> {
+    try {
+      const response = await fetch(authUrl(`/media/${id}/play?direct=1`), {credentials:"same-origin", headers:{Range:"bytes=0-0"}});
+      if (response.ok) { void response.body?.cancel(); return ""; }
+      const body = await response.json().catch(() => null) as {error?:string}|null;
+      return body?.error || `${response.status} ${response.statusText || "HTTP error"}`;
+    } catch (cause) {
+      return (cause as Error).message || "HTTP error";
+    }
+  }
 };
 
 export interface AdminSettings {

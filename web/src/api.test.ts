@@ -96,6 +96,7 @@ test("url builders point at authenticated media endpoints", () => {
   expect(api.logsDownloadUrl()).toBe("/api/v1/admin/logs/download");
   expect(api.playbackUrl(11, ["h264", "aac"])).toBe("/api/v1/media/11/play?codecs=h264%2Caac");
   expect(api.playbackUrl(11, ["h264"], 90)).toBe("/api/v1/media/11/play?codecs=h264&start=90");
+  expect(api.playbackUrl(11, ["h264"], 90, false, true)).toBe("/api/v1/media/11/play?codecs=h264&transcode=1&start=90");
 });
 
 test("media mutations target the REST resources they describe", async () => {
@@ -280,4 +281,17 @@ test("library path move uses one direct POST without deleting the library", asyn
     method:"POST",
     body:JSON.stringify({oldPath:"/old", newPath:"/new"})
   }));
+});
+
+test("originalVideoProblem tells a delivered original from a server error", async () => {
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(new Response("x", {status:206}))
+    .mockResolvedValueOnce(new Response(JSON.stringify({error:"media file unavailable"}), {status:404, headers:{"Content-Type":"application/json"}}))
+    .mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  vi.stubGlobal("fetch", fetchMock);
+  expect(await api.originalVideoProblem(11)).toBe("");
+  expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/media/11/play?direct=1");
+  expect(fetchMock.mock.calls[0][1].headers.Range).toBe("bytes=0-0");
+  expect(await api.originalVideoProblem(11)).toBe("media file unavailable");
+  expect(await api.originalVideoProblem(11)).toBe("Failed to fetch");
 });

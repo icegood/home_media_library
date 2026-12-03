@@ -971,6 +971,15 @@ paths:
           schema:
             type: string
             enum: ["1"]
+        - name: transcode
+          in: query
+          required: false
+          description: >
+            `1` always transcodes, also when the source matches the advertised
+            codecs; sent after the browser failed to decode the original.
+          schema:
+            type: string
+            enum: ["1"]
       responses:
         "200":
           description: Video stream (original or transcoded)
@@ -1562,6 +1571,9 @@ paths:
                 recreateExisting:
                   type: boolean
                   description: Remove and regenerate thumbnails that already exist.
+                foldersOnly:
+                  type: boolean
+                  description: With recreateExisting, recreate only folder covers and keep media thumbnails. Ignored without recreateExisting.
       responses:
         "202":
           description: Thumbnail job started

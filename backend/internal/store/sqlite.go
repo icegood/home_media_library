@@ -1104,39 +1104,6 @@ func (s *SQLite) FolderChain(ctx context.Context, libraryID, folderID int) ([]do
 	return out, nil
 }
 
-func (s *SQLite) FoldersByIDs(ctx context.Context, ids []int) (map[int]domain.MediaFolder, error) {
-	out := map[int]domain.MediaFolder{}
-	if len(ids) == 0 {
-		return out, nil
-	}
-	unique := dedupeInts(ids)
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(unique)), ",")
-	args := make([]any, len(unique))
-	for index, id := range unique {
-		args[index] = id
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, parent_id, path FROM media_folders WHERE id IN (`+placeholders+`)`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var folder domain.MediaFolder
-		var parentID sql.NullInt64
-		if err := rows.Scan(&folder.ID, &parentID, &folder.Path); err != nil {
-			return nil, err
-		}
-		if parentID.Valid {
-			folder.ParentID = int(parentID.Int64)
-		} else {
-			folder.ParentID = domain.InvalidID
-		}
-		folder.Name = folderLabel(folder)
-		out[folder.ID] = folder
-	}
-	return out, rows.Err()
-}
-
 func (s *SQLite) CanRead(ctx context.Context, userID, libraryID int, admin bool) (bool, error) {
 	if admin {
 		return true, nil
@@ -2599,51 +2566,6 @@ func (s *SQLite) FoldersForSubtree(ctx context.Context, folderID int) ([]domain.
 	return out, rows.Err()
 }
 
-func (s *SQLite) ThumbnailCleanupRefsForLibrary(ctx context.Context, libraryID int) (domain.ThumbnailCleanupRefs, error) {
-	if _, err := s.loadLibrary(ctx, libraryID); err != nil {
-		return domain.ThumbnailCleanupRefs{}, err
-	}
-	covers := `WITH RECURSIVE covers(folder_id) AS (
-		SELECT lr.folder_id FROM library_roots lr WHERE lr.library_id = ?
-		UNION ALL
-		SELECT f.id FROM media_folders f JOIN covers ON f.parent_id = covers.folder_id)`
-	mediaRows, err := s.db.QueryContext(ctx, covers+`
-		SELECT DISTINCT t.media_id, t.thumbnail_index
-		FROM thumbnails t JOIN media m ON m.id = t.media_id JOIN covers ON covers.folder_id = m.folder_id
-		ORDER BY t.media_id, t.thumbnail_index`, libraryID)
-	if err != nil {
-		return domain.ThumbnailCleanupRefs{}, err
-	}
-	refs := domain.ThumbnailCleanupRefs{}
-	for mediaRows.Next() {
-		var ref domain.ThumbnailRef
-		if err := mediaRows.Scan(&ref.MediaID, &ref.Index); err != nil {
-			mediaRows.Close()
-			return domain.ThumbnailCleanupRefs{}, err
-		}
-		refs.Media = append(refs.Media, ref)
-	}
-	if err := mediaRows.Close(); err != nil {
-		return domain.ThumbnailCleanupRefs{}, err
-	}
-	folderRows, err := s.db.QueryContext(ctx, covers+`
-		SELECT DISTINCT ftf.folder_id
-		FROM folder_thumbnail_files ftf JOIN covers ON covers.folder_id = ftf.folder_id
-		ORDER BY ftf.folder_id`, libraryID)
-	if err != nil {
-		return domain.ThumbnailCleanupRefs{}, err
-	}
-	defer folderRows.Close()
-	for folderRows.Next() {
-		var folderID int
-		if err := folderRows.Scan(&folderID); err != nil {
-			return domain.ThumbnailCleanupRefs{}, err
-		}
-		refs.Folders = append(refs.Folders, folderID)
-	}
-	return refs, folderRows.Err()
-}
-
 func (s *SQLite) SetMediaActionError(ctx context.Context, id int, action, message string) error {
 	column := ""
 	switch action {
@@ -2669,16 +2591,17 @@ func (s *SQLite) SetMediaActionError(ctx context.Context, id int, action, messag
 	return nil
 }
 
-func (s *SQLite) PruneFolder(ctx context.Context, rootFolderID int, keepFolders, keepMedia map[int]bool) error {
+func (s *SQLite) PruneFolder(ctx context.Context, rootFolderID int, keepFolders, keepMedia map[int]bool) (domain.ThumbnailCleanupRefs, error) {
+	none, removed := domain.ThumbnailCleanupRefs{}, domain.ThumbnailCleanupRefs{}
 	var exists int
 	if err := s.db.QueryRowContext(ctx, `SELECT id FROM media_folders WHERE id = ?`, rootFolderID).Scan(&exists); err != nil {
-		return translateErr(err)
+		return none, translateErr(err)
 	}
 	// Temp tables are per connection: pin one for the whole prune so a pool
 	// rotation (ConnMaxLifetime) between statements cannot drop them.
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
-		return err
+		return none, err
 	}
 	defer conn.Close()
 	subtree := `WITH RECURSIVE sub(id) AS (
@@ -2690,16 +2613,16 @@ func (s *SQLite) PruneFolder(ctx context.Context, rootFolderID int, keepFolders,
 	// chunked inserts instead of an unbounded IN (...) list so pruning never
 	// trips "SQL logic error: too many SQL variables".
 	if _, err := conn.ExecContext(ctx, `CREATE TEMP TABLE IF NOT EXISTS media_library_prune_keep_media(id INTEGER PRIMARY KEY)`); err != nil {
-		return err
+		return none, err
 	}
 	if _, err := conn.ExecContext(ctx, `CREATE TEMP TABLE IF NOT EXISTS media_library_prune_keep_folder(id INTEGER PRIMARY KEY)`); err != nil {
-		return err
+		return none, err
 	}
 	if _, err := conn.ExecContext(ctx, `DELETE FROM media_library_prune_keep_media`); err != nil {
-		return err
+		return none, err
 	}
 	if _, err := conn.ExecContext(ctx, `DELETE FROM media_library_prune_keep_folder`); err != nil {
-		return err
+		return none, err
 	}
 	defer func() {
 		_, _ = conn.ExecContext(ctx, `DROP TABLE IF EXISTS media_library_prune_keep_media`)
@@ -2708,25 +2631,41 @@ func (s *SQLite) PruneFolder(ctx context.Context, rootFolderID int, keepFolders,
 	// Media and folder ids live in separate namespaces, so they must stay in
 	// separate tables: a media id and a folder id can coincide numerically.
 	if err := keepIDsChunked(ctx, conn, "media_library_prune_keep_media", keepMedia); err != nil {
-		return err
+		return none, err
 	}
 	if err := keepIDsChunked(ctx, conn, "media_library_prune_keep_folder", keepFolders); err != nil {
-		return err
+		return none, err
 	}
-	if _, err := conn.ExecContext(ctx, subtree+` DELETE FROM media
-		WHERE folder_id IN (SELECT id FROM sub)
-		  AND NOT EXISTS (SELECT 1 FROM media_library_prune_keep_media k WHERE k.id = media.id)`,
-		rootFolderID); err != nil {
-		return err
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return none, err
 	}
-	if _, err := conn.ExecContext(ctx, subtree+` DELETE FROM media_folders
-		WHERE id IN (SELECT id FROM sub) AND id <> ?
-		  AND NOT EXISTS (SELECT 1 FROM media_library_prune_keep_folder k WHERE k.id = media_folders.id)
-		  AND id NOT IN (SELECT DISTINCT folder_id FROM media)`,
-		rootFolderID, rootFolderID); err != nil {
-		return err
+	defer tx.Rollback()
+	goneMedia := `folder_id IN (SELECT id FROM sub)
+		AND NOT EXISTS (SELECT 1 FROM media_library_prune_keep_media k WHERE k.id = media.id)`
+	goneFolders := `id IN (SELECT id FROM sub) AND id <> ?
+		AND NOT EXISTS (SELECT 1 FROM media_library_prune_keep_folder k WHERE k.id = media_folders.id)
+		AND id NOT IN (SELECT DISTINCT folder_id FROM media)`
+	if removed.Media, err = deleteThumbnailRows(ctx, tx, subtree+` DELETE FROM thumbnails
+		WHERE media_id IN (SELECT id FROM media WHERE `+goneMedia+`)
+		RETURNING media_id, thumbnail_index`, rootFolderID); err != nil {
+		return none, err
 	}
-	return nil
+	if _, err := tx.ExecContext(ctx, subtree+` DELETE FROM media WHERE `+goneMedia, rootFolderID); err != nil {
+		return none, err
+	}
+	if removed.Folders, err = deleteFolderCoverRows(ctx, tx, subtree+` DELETE FROM folder_thumbnail_files
+		WHERE folder_id IN (SELECT id FROM media_folders WHERE `+goneFolders+`)
+		RETURNING folder_id`, rootFolderID, rootFolderID); err != nil {
+		return none, err
+	}
+	if _, err := tx.ExecContext(ctx, subtree+` DELETE FROM media_folders WHERE `+goneFolders, rootFolderID, rootFolderID); err != nil {
+		return none, err
+	}
+	if err := tx.Commit(); err != nil {
+		return none, err
+	}
+	return removed, nil
 }
 
 // keepIDsChunked loads a keep-set into the given temp table in bounded batches so
@@ -2759,45 +2698,67 @@ func keepIDsChunked(ctx context.Context, conn *sql.Conn, table string, ids map[i
 	return nil
 }
 
-func (s *SQLite) DeleteLibrary(ctx context.Context, id int) error {
+func (s *SQLite) DeleteLibrary(ctx context.Context, id int) (domain.ThumbnailCleanupRefs, error) {
 	var exists int
 	if err := s.db.QueryRowContext(ctx, `SELECT id FROM libraries WHERE id = ?`, id).Scan(&exists); err != nil {
-		return translateErr(err)
+		return domain.ThumbnailCleanupRefs{}, translateErr(err)
 	}
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM libraries WHERE id = ?`, id); err != nil {
-		return err
+		return domain.ThumbnailCleanupRefs{}, err
 	}
 	return s.deleteUncovered(ctx)
 }
 
 // deleteUncovered removes media and folders no library root covers any more,
 // after a library or one of its roots was removed. Rows still beneath a root
-// of another library are kept.
-func (s *SQLite) deleteUncovered(ctx context.Context) error {
+// of another library are kept. It returns the thumbnails that went with them.
+func (s *SQLite) deleteUncovered(ctx context.Context) (domain.ThumbnailCleanupRefs, error) {
+	none, removed := domain.ThumbnailCleanupRefs{}, domain.ThumbnailCleanupRefs{}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return none, err
+	}
+	defer tx.Rollback()
 	covers := `WITH RECURSIVE covers(folder_id, library_id) AS (
 		SELECT lr.folder_id, lr.library_id FROM library_roots lr
 		UNION ALL
 		SELECT f.id, covers.library_id FROM media_folders f JOIN covers ON f.parent_id = covers.folder_id)`
-	if _, err := s.db.ExecContext(ctx, covers+` DELETE FROM media
-		WHERE folder_id NOT IN (SELECT covers.folder_id FROM covers)`); err != nil {
-		return err
+	goneMedia := `folder_id NOT IN (SELECT covers.folder_id FROM covers)`
+	goneFolders := `id NOT IN (SELECT covers.folder_id FROM covers)
+		AND id NOT IN (SELECT DISTINCT folder_id FROM media)
+		AND id NOT IN (SELECT DISTINCT parent_id FROM media_folders WHERE parent_id IS NOT NULL)`
+	if removed.Media, err = deleteThumbnailRows(ctx, tx, covers+` DELETE FROM thumbnails
+		WHERE media_id IN (SELECT id FROM media WHERE `+goneMedia+`)
+		RETURNING media_id, thumbnail_index`); err != nil {
+		return none, err
+	}
+	if _, err := tx.ExecContext(ctx, covers+` DELETE FROM media WHERE `+goneMedia); err != nil {
+		return none, err
 	}
 	for {
-		res, err := s.db.ExecContext(ctx, covers+` DELETE FROM media_folders
-			WHERE id NOT IN (SELECT covers.folder_id FROM covers)
-			  AND id NOT IN (SELECT DISTINCT folder_id FROM media)
-			  AND id NOT IN (SELECT DISTINCT parent_id FROM media_folders WHERE parent_id IS NOT NULL)`)
+		folders, err := deleteFolderCoverRows(ctx, tx, covers+` DELETE FROM folder_thumbnail_files
+			WHERE folder_id IN (SELECT id FROM media_folders WHERE `+goneFolders+`)
+			RETURNING folder_id`)
 		if err != nil {
-			return err
+			return none, err
+		}
+		removed.Folders = append(removed.Folders, folders...)
+		res, err := tx.ExecContext(ctx, covers+` DELETE FROM media_folders WHERE `+goneFolders)
+		if err != nil {
+			return none, err
 		}
 		affected, err := res.RowsAffected()
 		if err != nil {
-			return err
+			return none, err
 		}
 		if affected == 0 {
-			return nil
+			break
 		}
 	}
+	if err := tx.Commit(); err != nil {
+		return none, err
+	}
+	return removed, nil
 }
 
 func (s *SQLite) CreateLibrary(ctx context.Context, library domain.Library) (domain.Library, error) {
@@ -2832,32 +2793,32 @@ func (s *SQLite) CreateLibrary(ctx context.Context, library domain.Library) (dom
 	return library, nil
 }
 
-func (s *SQLite) UpdateLibrary(ctx context.Context, library domain.Library) error {
+func (s *SQLite) UpdateLibrary(ctx context.Context, library domain.Library) (domain.ThumbnailCleanupRefs, error) {
 	name := strings.TrimSpace(library.Name)
 	if name == "" {
-		return ErrConflict
+		return domain.ThumbnailCleanupRefs{}, ErrConflict
 	}
 	if _, err := s.loadLibrary(ctx, library.ID); err != nil {
-		return err
+		return domain.ThumbnailCleanupRefs{}, err
 	}
 	if s.libraryNameExists(ctx, name, library.ID) {
-		return ErrConflict
+		return domain.ThumbnailCleanupRefs{}, ErrConflict
 	}
 	roots, err := s.ensureRoots(ctx, library.Roots)
 	if err != nil {
-		return err
+		return domain.ThumbnailCleanupRefs{}, err
 	}
 	if _, err := s.db.ExecContext(ctx, `UPDATE libraries SET name = ?, watch = ? WHERE id = ?`,
 		name, library.Watch, library.ID); err != nil {
-		return err
+		return domain.ThumbnailCleanupRefs{}, err
 	}
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM library_roots WHERE library_id = ?`, library.ID); err != nil {
-		return err
+		return domain.ThumbnailCleanupRefs{}, err
 	}
 	for _, root := range roots {
 		if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO library_roots(library_id, folder_id) VALUES(?,?)`,
 			library.ID, root.ID); err != nil {
-			return err
+			return domain.ThumbnailCleanupRefs{}, err
 		}
 	}
 	// A removed root takes its index with it unless another library covers it.
