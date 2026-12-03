@@ -4621,6 +4621,27 @@ test("clicking the map picks a point whose popup can set a new coordinate", asyn
   await waitFor(() => expect(document.querySelector(".picked-point-popup")).not.toBeNull(), {timeout:3000});
 });
 
+test("right-clicking the map offers Street View at that point and on a marker at the marker's position", async () => {
+  mockApi.me.mockResolvedValue({id:0, login:"admin", role:"admin"});
+  mockApi.map.mockResolvedValue([
+    {id:100, libraryId:1, folderId:20, relativePath:"a.jpg", name:"a.jpg", kind:"image", mimeType:"image/jpeg", size:10, metadata:{}, gps:"50.450000,30.520000", takenAt:"2021-01-01T01:01:01Z"}
+  ]);
+  render(<MemoryRouter initialEntries={["/map?library=1&folder=20"]}><App/></MemoryRouter>);
+  await waitFor(() => expect(document.querySelector(".leaflet-marker-icon")).not.toBeNull(), {timeout:3000});
+  const container = document.querySelector(".leaflet-container")!;
+  expect(screen.queryByRole("menuitem", {name:"Street View from here"})).not.toBeInTheDocument();
+  fireEvent.contextMenu(container, {clientX:40, clientY:30});
+  const link = await screen.findByRole("menuitem", {name:"Street View from here"});
+  expect(link.getAttribute("href")).toMatch(/^https:\/\/www\.google\.com\/maps\/@\?api=1&map_action=pano&viewpoint=-?[\d.]+%2C-?[\d.]+$/);
+  expect(link).toHaveAttribute("target", "_blank");
+  fireEvent.keyDown(document, {key:"Escape"});
+  await waitFor(() => expect(screen.queryByRole("menuitem", {name:"Street View from here"})).not.toBeInTheDocument());
+  fireEvent.contextMenu(document.querySelector(".leaflet-marker-icon")!, {clientX:45, clientY:35});
+  expect(await screen.findByRole("menuitem", {name:"Street View from here"})).toHaveAttribute("href", "https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=50.450000%2C30.520000");
+  fireEvent.mouseDown(document.body);
+  await waitFor(() => expect(screen.queryByRole("menuitem", {name:"Street View from here"})).not.toBeInTheDocument());
+});
+
 test("map marker and cluster popups copy GPS with the same form as a picked point", async () => {
   const L = (await import("leaflet")).default;
   (L.Browser as Record<string, unknown>).svg = true;
