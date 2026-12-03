@@ -3444,6 +3444,9 @@ test("video player shows a green direct play badge when the video can be direct-
     expect(screen.queryByRole("button", {name:/Transcoded/})).not.toBeInTheDocument();
     const badge = await screen.findByText("Direct play");
     expect(badge).toHaveClass("video-badge-direct");
+    // In the same layer as the top-left buttons, not inside the video box.
+    expect(badge.closest(".video-badge-wrap")?.parentElement).toBe(screen.getByRole("link", {name:"Download"}).parentElement);
+    expect(badge.closest(".video-box")).toBeNull();
     expect(screen.queryByRole("button", {name:/Direct play/})).not.toBeInTheDocument();
   } finally {
     HTMLVideoElement.prototype.canPlayType = originalCanPlayType;

@@ -6251,7 +6251,20 @@ function VideoPlayer({item,supported,isFullscreen,onToggleFullscreen,imageZoom,i
       Your browser cannot play this video.
     </video>;
   }
-  return <div className={`video-box${fittedClip ? " video-fitted" : ""}`} ref={boxRef}>
+  // The badge sits beside the box, in the viewer's own layer like the top-left
+  // buttons: in fullscreen the control bar is centred and would carry it along.
+  return <>
+    {userShowTranscodeReason && <div className="video-badge-wrap">
+      {transcoded ? <>
+        <button type="button" className="video-badge" aria-expanded={reportOpen} aria-controls="playback-report"
+          onClick={event => { event.stopPropagation(); setReportOpen(v => !v); }}><span>Transcoded</span><span className="video-badge-arrow" aria-hidden="true">▴</span></button>
+        {reportOpen && <div className="video-badge-popover" id="playback-report" role="tooltip">
+          <strong>Why transcoded?</strong>
+          <ul>{playback.reasons.map(reason => <li key={reason}>{reason}</li>)}</ul>
+        </div>}
+      </> : <span className="video-badge video-badge-direct">Direct play</span>}
+    </div>}
+    <div className={`video-box${fittedClip ? " video-fitted" : ""}`} ref={boxRef}>
     <ErrorPopup message={loadError} onClose={() => setLoadError("")}/>
     {stopped ? <div className="video-stack video-stopped" aria-label="Video stopped" onDoubleClick={onVideoDoubleClick}/> :
     <div className={`video-stack${imageZoom != null && imageZoom > 1 ? " zoomed-image" : ""}${drag ? " panning-image" : ""}`} style={{...(fittedClip && screenBox ? {position:"absolute", left:(screenBox.width - fittedClip.width) / 2, top:(screenBox.height - fittedClip.height) / 2, width:fittedClip.width, height:fittedClip.height, flex:"none"} : {}), opacity:ready === false ? 0 : 1, transform:`translate(${imagePan?.x ?? 0}px, ${imagePan?.y ?? 0}px) rotate(${imageRotation}deg) scale(${imageZoom ?? 1})${mirrorTransform(imageFlip)}`}} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel} onDoubleClick={onVideoDoubleClick}>
@@ -6259,16 +6272,6 @@ function VideoPlayer({item,supported,isFullscreen,onToggleFullscreen,imageZoom,i
       {transcoded && pending !== null && renderVideo(targetSlot)}
     </div>}
     <div className="video-controls">
-        {userShowTranscodeReason && <div className="video-badge-wrap">
-        {transcoded ? <>
-          <button type="button" className="video-badge" aria-expanded={reportOpen} aria-controls="playback-report"
-            onClick={event => { event.stopPropagation(); setReportOpen(v => !v); }}><span>Transcoded</span><span className="video-badge-arrow" aria-hidden="true">▴</span></button>
-          {reportOpen && <div className="video-badge-popover" id="playback-report" role="tooltip">
-            <strong>Why transcoded?</strong>
-            <ul>{playback.reasons.map(reason => <li key={reason}>{reason}</li>)}</ul>
-          </div>}
-        </> : <span className="video-badge video-badge-direct">Direct play</span>}
-      </div>}
       <span className="video-time-current">{formatTime(current)}</span>
       <div className="timeline" onMouseMove={hoverTimeline} onMouseLeave={() => setHover(null)}>
         <input aria-label="Seek video" type="range" min="0" max={duration || 0} step="0.1" value={Math.min(current, duration || current)}
@@ -6292,7 +6295,8 @@ function VideoPlayer({item,supported,isFullscreen,onToggleFullscreen,imageZoom,i
       {onToggleFullscreen && <button type="button" className="video-ctrl-icon video-ctrl-fullscreen" aria-label={isFullscreen ? "Exit full screen" : "Full screen"} onClick={() => void onToggleFullscreen()}>{isFullscreen ? "⤡" : "⛶"}</button>}
     </div>
     {seekNotice && <div className="seek-notice" role="status">{seekNotice}</div>}
-  </div>;
+    </div>
+  </>;
 }
 
 const VIDEO_FORMAT_PROBES: Record<string,{label:string; probe:string[]}> = {
