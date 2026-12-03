@@ -353,6 +353,8 @@ button.danger { color: var(--danger); border-color: var(--danger-surface-border)
 .item-submenu button:disabled { opacity: .55; }
 /* Above the map's own panes and controls. */
 .map-point-menu { z-index: 4000; }
+.map-point-distance { display: block; padding: 6px 12px 4px; margin-top: 2px; border-top: 1px solid var(--border); }
+.map-point-menu button { padding: 8px 12px; }
 .map-point-menu a { display: block; padding: 8px 12px; border: 1px solid transparent; border-radius: 6px; color: var(--text); line-height: 1.3; text-decoration: none; white-space: nowrap; }
 .map-point-menu a:hover, .map-point-menu a:focus-visible { background: var(--submenu-hover-bg); border-color: var(--submenu-hover-border); color: var(--submenu-hover-text); }
 /* The statistics line may wrap, but never widens the menu beyond its items. */

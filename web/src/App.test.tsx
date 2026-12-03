@@ -2048,6 +2048,12 @@ test("walking mode shows own position and lists media within the walk radius nea
     fireEvent.click(within(panel).getByRole("button", {name:"Use my location"}));
     await waitFor(() => expect(within(panel).getByText("Near you")).toBeInTheDocument());
     await waitFor(() => expect(notes()).toEqual(["near.jpg", "13 m · NE"]));
+    // The right-click menu offers the same and shows the distance.
+    fireEvent.contextMenu(document.querySelector(".media-point-marker, .cluster-marker")!, {clientX:40, clientY:30});
+    expect((await screen.findByText("From you")).parentElement?.textContent).toMatch(/^From you .* · [NESW]+$/);
+    fireEvent.click(screen.getByRole("menuitem", {name:"Walk from here"}));
+    await waitFor(() => expect(within(panel).getByText("Near this point")).toBeInTheDocument());
+    expect(document.querySelector(".map-point-menu")).toBeNull();
     fireEvent.click(screen.getByRole("button", {name:"Close"}));
     await waitFor(() => expect(screen.queryByRole("complementary", {name:"Media near you"})).not.toBeInTheDocument());
     expect(stop).toHaveBeenCalledTimes(1);
@@ -4589,7 +4595,7 @@ test("map place search sorts geocode results and flies to the pick", async () =>
   await waitFor(() => expect(listbox).not.toBeInTheDocument());
 });
 
-test("clicking the map picks a point whose popup can set a new coordinate", async () => {
+test("clicking the empty map does nothing; a point set by coordinates has a popup that can move it", async () => {
   const L = (await import("leaflet")).default;
   (L.Browser as Record<string, unknown>).svg = true;
   mockApi.me.mockResolvedValue({id:1, login:"alice", role:"regular"});
@@ -4607,8 +4613,9 @@ test("clicking the map picks a point whose popup can set a new coordinate", asyn
   fireEvent.mouseDown(container, {clientX:400, clientY:300});
   fireEvent.mouseUp(container, {clientX:400, clientY:300});
   fireEvent.click(container, {clientX:400, clientY:300});
-  const icons = await screen.findAllByRole("button", {hidden:true}).catch(() => []);
-  void icons;
+  expect(document.querySelector(".leaflet-marker-icon")).toBeNull();
+  fireEvent.change(screen.getByLabelText("Set point by coordinates"), {target:{value:"50.45,30.52"}});
+  fireEvent.click(screen.getByRole("button", {name:"Set point"}));
   await waitFor(() => expect(document.querySelectorAll(".leaflet-marker-icon").length).toBeGreaterThan(0), {timeout:3000});
   const markers = [...document.querySelectorAll(".leaflet-marker-icon")] as HTMLElement[];
   fireEvent.click(markers[markers.length - 1]);
@@ -4642,7 +4649,7 @@ test("right-clicking the map offers Street View at that point and on a marker at
   await waitFor(() => expect(screen.queryByRole("menuitem", {name:"Street View from here"})).not.toBeInTheDocument());
 });
 
-test("map marker and cluster popups copy GPS with the same form as a picked point", async () => {
+test("clicking a map marker only opens its media; its coordinates are copied from the right-click menu", async () => {
   const L = (await import("leaflet")).default;
   (L.Browser as Record<string, unknown>).svg = true;
   const writeText = vi.fn().mockResolvedValue(undefined);
@@ -4660,31 +4667,18 @@ test("map marker and cluster popups copy GPS with the same form as a picked poin
   render(<MemoryRouter initialEntries={["/map"]}><App/></MemoryRouter>);
   await screen.findByText("2");
 
-  await waitFor(() => {
-    const cluster = document.querySelector(".cluster-marker");
-    if (!cluster) throw new Error("cluster marker not rendered");
-    fireEvent.click(cluster);
-    const popup = document.querySelector(".picked-point-popup");
-    if (!popup) throw new Error("cluster popup not opened");
-    expect(within(popup as HTMLElement).getByLabelText("GPS coordinates")).toHaveValue("10,20");
-  });
-  const clusterPopup = document.querySelector(".picked-point-popup") as HTMLElement;
-  expect(within(clusterPopup).getByText("2 media")).toBeInTheDocument();
-  fireEvent.click(within(clusterPopup).getByRole("button", {name:"Copy"}));
+  fireEvent.click(document.querySelector(".cluster-marker")!);
+  expect(await screen.findByRole("link", {name:"Open a.jpg in folder"})).toBeInTheDocument();
+  expect(document.querySelector(".leaflet-popup")).toBeNull();
+  fireEvent.contextMenu(document.querySelector(".cluster-marker")!, {clientX:40, clientY:30});
+  await screen.findByRole("menuitem", {name:"Copy coordinates"});
+  expect(Array.from(document.querySelectorAll(".map-point-menu [role=menuitem]")).map(entry => entry.textContent)).toEqual(["Street View from here", "Copy coordinates"]);
+  fireEvent.click(screen.getByRole("menuitem", {name:"Copy coordinates"}));
   await waitFor(() => expect(writeText).toHaveBeenCalledWith("10,20"));
-
-  // Clicking a single photo tag opens its own copy form; the previous popup closes.
-  await waitFor(() => {
-    const marker = document.querySelector(".media-point-marker");
-    if (!marker) throw new Error("single marker not rendered");
-    fireEvent.click(marker);
-    const popup = document.querySelector(".picked-point-popup");
-    if (!popup) throw new Error("marker popup not opened");
-    expect(within(popup as HTMLElement).getByText("c.jpg")).toBeInTheDocument();
-  });
-  const markerPopup = document.querySelector(".picked-point-popup") as HTMLElement;
-  expect(within(markerPopup).getByLabelText("GPS coordinates")).toHaveValue("50.45,30.52");
-  fireEvent.click(within(markerPopup).getByRole("button", {name:"Copy"}));
+  expect(await screen.findByText("Copied.")).toBeInTheDocument();
+  await waitFor(() => expect(document.querySelector(".map-point-menu")).toBeNull(), {timeout:3000});
+  fireEvent.contextMenu(document.querySelector(".media-point-marker")!, {clientX:40, clientY:30});
+  fireEvent.click(await screen.findByRole("menuitem", {name:"Copy coordinates"}));
   await waitFor(() => expect(writeText).toHaveBeenCalledWith("50.45,30.52"));
 });
 
