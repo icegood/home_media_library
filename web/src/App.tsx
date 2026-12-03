@@ -6928,7 +6928,7 @@ function GeoMap({theme, tileSettings}:{theme:"light"|"dark"|"forest"; tileSettin
         <PlaceSearch onWalkFrom={walkFrom} onPointMenu={setPointMenu}/>
         <POILayer active={showPOIs} categories={poiCategories} pois={pois} onFetch={fetchPOIs} onError={setPoiError}/>
         {clustered && <ServerClusters scope={mapScope} keepView={savedView != null} selectMode={selectMode} hideMarkers={hideMarkers} onSelectCluster={selectCluster} onLoading={setRendering} onError={setMapError} onPointMenu={setPointMenu}/>}
-        <MapItems items={displayItems} keepView={keepView} focused={focused} returnFocus={returnFocus} returnZoom={mapMaxZoom} pickedGPS={pickedGPS} selectMode={selectMode} onPick={value => setPickedGPS(value)} onSelectCluster={selectCluster} onRenderProgress={setRendering} segments={segments} selectedTrajectories={selectedTrajectories} hideMarkers={hideMarkers} showTrajectoryNumbers={showTrajectoryNumbers} flyTo={flyTo} onWalkFrom={walkFrom} onPointMenu={setPointMenu}/>
+        <MapItems items={displayItems} keepView={keepView} focused={focused} returnFocus={returnFocus} returnZoom={mapMaxZoom} pickedGPS={pickedGPS} selectMode={selectMode} onPick={value => setPickedGPS(value)} onSelectCluster={selectCluster} onRenderProgress={setRendering} segments={segments} selectedTrajectories={selectedTrajectories} hideMarkers={hideMarkers} showTrajectoryNumbers={showTrajectoryNumbers} flyTo={flyTo} onPointMenu={setPointMenu}/>
         {myPosition && <MyPositionLayer key={walkAnchor ? walkAnchor.join(",") : "device"} position={myPosition} custom={walkAnchor !== null} radius={walkRadius} recenterTick={recenterTick}/>}
         <AreaSelector enabled={selectMode} onArea={selectArea}/>
         {area && <SelectionRectangle bounds={area.bounds}/>}
@@ -7637,7 +7637,7 @@ function ServerClusters({scope, keepView, selectMode, hideMarkers, onSelectClust
 }
 
 
-function MapItems({items,keepView,focused,returnFocus,returnZoom,pickedGPS,selectMode,onPick,onSelectCluster,onRenderProgress,segments,selectedTrajectories,hideMarkers,showTrajectoryNumbers,flyTo,onWalkFrom,onPointMenu}:{onPointMenu:(menu:MapPointMenuState)=>void; items:MapMedia[]; keepView?:{current:{keep:boolean}}; focused?:MapMedia; returnFocus?:{ids:ID[]; key:string}; returnZoom:number; pickedGPS:string; selectMode:boolean; onPick:(gps:string)=>void; onSelectCluster:(items:MapMedia[])=>void; onRenderProgress:(rendering:boolean)=>void; segments:TrajectorySegment[]; selectedTrajectories:number[]; hideMarkers:boolean; showTrajectoryNumbers:boolean; flyTo:string; onWalkFrom?:(gps:string)=>void}) {
+function MapItems({items,keepView,focused,returnFocus,returnZoom,pickedGPS,selectMode,onPick,onSelectCluster,onRenderProgress,segments,selectedTrajectories,hideMarkers,showTrajectoryNumbers,flyTo,onPointMenu}:{onPointMenu:(menu:MapPointMenuState)=>void; items:MapMedia[]; keepView?:{current:{keep:boolean}}; focused?:MapMedia; returnFocus?:{ids:ID[]; key:string}; returnZoom:number; pickedGPS:string; selectMode:boolean; onPick:(gps:string)=>void; onSelectCluster:(items:MapMedia[])=>void; onRenderProgress:(rendering:boolean)=>void; segments:TrajectorySegment[]; selectedTrajectories:number[]; hideMarkers:boolean; showTrajectoryNumbers:boolean; flyTo:string}) {
   const map = useMap();
   const [zoom, setZoom] = useState(map.getZoom());
   useMapEvents({
@@ -7699,10 +7699,6 @@ function MapItems({items,keepView,focused,returnFocus,returnZoom,pickedGPS,selec
       if (pt) map.setView(pt, Math.max(map.getZoom(), 15));
     }
   }, [flyTo, map]);
-  function flyToPoint(gps:string) {
-    const pt = parseGPS(gps);
-    if (pt) map.setView(pt, Math.max(map.getZoom(), 15));
-  }
   const clusters = useMemo(() => clusterMedia(markerItems, zoom, map.getMaxZoom()), [markerItems, zoom, map]);
   const visibleClusters = useProgressiveReveal(clusters, 200);
   useEffect(() => {
@@ -7733,9 +7729,8 @@ function MapItems({items,keepView,focused,returnFocus,returnZoom,pickedGPS,selec
         : clusterIcon(cluster.items.length);
       return <Marker key={cluster.id} position={[cluster.lat, cluster.lng]} icon={icon} eventHandlers={{click: () => { if (selectMode) return; onSelectCluster(cluster.items); }, contextmenu: event => { if (!selectMode) onPointMenu(pointMenuAt(event, item.gps)); }}}/>;
     })}
-    {pickedGPS && parseGPS(pickedGPS) && <Marker position={parseGPS(pickedGPS)!} icon={pickedPointIcon()} eventHandlers={{contextmenu: event => { if (!selectMode) onPointMenu(pointMenuAt(event)); }}}>
-      <Popup><PickedPointPopup gps={pickedGPS} onSetGPS={gps => { onPick(gps); flyToPoint(gps); }} onWalkFrom={onWalkFrom}/></Popup>
-    </Marker>}
+    {/* The click handler keeps a click on the pin from reaching the map and nudging it. */}
+    {pickedGPS && parseGPS(pickedGPS) && <Marker position={parseGPS(pickedGPS)!} icon={pickedPointIcon()} eventHandlers={{click: () => undefined, contextmenu: event => { if (!selectMode) onPointMenu(pointMenuAt(event, pickedGPS)); }}}/>}
   </>;
 }
 
@@ -7885,43 +7880,6 @@ function MapToolIcon({name}:{name:"area"|"cancel"|"pin"}) {
     {name === "cancel" && <path d="M6 6l12 12M18 6L6 18"/>}
     {name === "pin" && <><path d="M12 21s-6-5.6-6-11a6 6 0 0 1 12 0c0 5.4-6 11-6 11z"/><circle cx="12" cy="10" r="2.2"/></>}
   </svg>;
-}
-
-function PickedPointPopup({gps,onSetGPS,onWalkFrom}:{gps:string; onSetGPS:(gps:string)=>void; onWalkFrom?:(gps:string)=>void}) {
-  const [value, setValue] = useState(gps);
-  const [status, setStatus] = useState("");
-  const [error, setError] = useState("");
-  useEffect(() => { setValue(gps); setStatus(""); setError(""); }, [gps]);
-  async function copyPickedGPS() {
-    try {
-      await copyText(value.trim());
-      setStatus("Copied."); setError("");
-    } catch {
-      setStatus(""); setError("Could not copy automatically. Select and copy the field manually.");
-    }
-  }
-  function setPoint() {
-    const pt = parseGPS(value.trim());
-    if (!pt) { setStatus(""); setError("Enter coordinates like 50.45,30.52 or a Google Maps link (e.g. N 50° 4.035, E 19° 56.614)."); return; }
-    onSetGPS(formatGPS(pt[0], pt[1]));
-    setStatus("Point set."); setError("");
-  }
-  return <div className="map-item picked-point-popup">
-    <strong>Picked point</strong>
-    <small>Set a location on the map by coordinates.</small>
-    <input aria-label="Picked GPS coordinates" value={value} onChange={event => setValue(event.target.value)} placeholder="lat, lng e.g. 50.45,30.52"/>
-    <div className="picked-point-actions">
-      <button type="button" className="secondary" onClick={copyPickedGPS}>Copy</button>
-      <button type="button" className="secondary" onClick={setPoint}>Set point</button>
-      {onWalkFrom && <button type="button" onClick={() => {
-        const pt = parseGPS(value.trim());
-        if (pt) onWalkFrom(formatGPS(pt[0], pt[1]));
-        else { setStatus(""); setError("Enter coordinates like 50.45,30.52 or a Google Maps link (e.g. N 50° 4.035, E 19° 56.614)."); }
-      }}>Walk from here</button>}
-    </div>
-    {status && <small className="success">{status}</small>}
-    <ErrorPopup message={error} onClose={() => setError("")}/>
-  </div>;
 }
 
 export function TrajectoryDialog({item,onClose,onSetStart,onSetEnd,onSetName}:{item:MapMedia; onClose:()=>void; onSetStart:(item:MapMedia, start:boolean)=>void; onSetEnd:(item:MapMedia, end:boolean)=>void; onSetName?:(item:MapMedia, name:string)=>void}) {

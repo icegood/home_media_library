@@ -2051,9 +2051,8 @@ test("walking mode shows own position and lists media within the walk radius nea
     fireEvent.change(screen.getByLabelText("Set point by coordinates"), {target:{value:"50.4599,30.5199"}});
     fireEvent.click(screen.getByRole("button", {name:"Set point"}));
     await waitFor(() => expect(document.querySelector(".picked-point-marker")).not.toBeNull());
-    fireEvent.click(document.querySelector(".picked-point-marker")!);
-    const popup = await waitFor(() => { const el = document.querySelector(".picked-point-popup"); expect(el).not.toBeNull(); return el as HTMLElement; });
-    fireEvent.click(within(popup).getByRole("button", {name:"Walk from here"}));
+    fireEvent.contextMenu(document.querySelector(".picked-point-marker")!, {clientX:40, clientY:30});
+    fireEvent.click(await screen.findByRole("menuitem", {name:"Walk from here"}));
     await waitFor(() => expect(within(panel).getByText("Near this point")).toBeInTheDocument());
     await waitFor(() => expect(notes()).toEqual(["far.jpg", "13 m · NE"]));
     expect(document.querySelector(".picked-point-marker")).toBeNull();
@@ -4607,7 +4606,7 @@ test("map place search sorts geocode results and flies to the pick", async () =>
   await waitFor(() => expect(listbox).not.toBeInTheDocument());
 });
 
-test("clicking the empty map drops a pin whose popup can set a new coordinate", async () => {
+test("clicking the empty map drops a pin; clicking the pin opens nothing and its right-click menu copies the point", async () => {
   const L = (await import("leaflet")).default;
   (L.Browser as Record<string, unknown>).svg = true;
   mockApi.me.mockResolvedValue({id:1, login:"alice", role:"regular"});
@@ -4626,16 +4625,14 @@ test("clicking the empty map drops a pin whose popup can set a new coordinate", 
   fireEvent.mouseUp(container, {clientX:400, clientY:300});
   fireEvent.click(container, {clientX:400, clientY:300});
   await waitFor(() => expect(document.querySelector(".picked-point-marker")).not.toBeNull(), {timeout:3000});
-  await waitFor(() => expect(document.querySelectorAll(".leaflet-marker-icon").length).toBeGreaterThan(0), {timeout:3000});
-  const markers = [...document.querySelectorAll(".leaflet-marker-icon")] as HTMLElement[];
-  fireEvent.click(markers[markers.length - 1]);
-  await waitFor(() => expect(document.querySelector(".picked-point-popup")).not.toBeNull(), {timeout:3000});
-  const popup = document.querySelector(".picked-point-popup") as HTMLElement;
-  fireEvent.click(within(popup).getByRole("button", {name:"Copy"}));
-  await waitFor(() => expect(writeText).toHaveBeenCalled());
-  fireEvent.change(within(popup).getByLabelText("Picked GPS coordinates"), {target:{value:"60.1,30.2"}});
-  fireEvent.click(within(popup).getByRole("button", {name:"Set point"}));
-  await waitFor(() => expect(document.querySelector(".picked-point-popup")).not.toBeNull(), {timeout:3000});
+  const pin = () => document.querySelector(".picked-point-marker") as HTMLElement;
+  const placed = pin().style.transform;
+  fireEvent.click(pin(), {clientX:410, clientY:310});
+  expect(document.querySelector(".leaflet-popup")).toBeNull();
+  expect(pin().style.transform).toBe(placed);
+  fireEvent.contextMenu(pin(), {clientX:400, clientY:300});
+  fireEvent.click(await screen.findByRole("menuitem", {name:"Copy coordinates"}));
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringMatching(/^-?[\d.]+,-?[\d.]+$/)));
 });
 
 test("right-clicking the map offers Street View at that point and on a marker at the marker's position", async () => {
