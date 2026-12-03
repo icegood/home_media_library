@@ -328,22 +328,6 @@ func nestedPath(child, parent string) bool {
 	return strings.HasPrefix(child, parent+"/")
 }
 
-// attachRelativePaths fills in the computed relative path for each media item,
-// memoizing the nearest root lookup per folder.
-func (s *SQLite) attachRelativePaths(ctx context.Context, items []domain.Media) {
-	roots := map[int]string{}
-	for index := range items {
-		root, ok := roots[items[index].FolderID]
-		if !ok {
-			root = s.rootPathForFolder(ctx, items[index].FolderID)
-			roots[items[index].FolderID] = root
-		}
-		if root != "" {
-			items[index].RelativePath = strings.TrimPrefix(strings.TrimPrefix(items[index].Path, root), "/")
-		}
-	}
-}
-
 // accessibleSubtree returns the seed SELECT for a recursive CTE of every folder
 // beneath the roots a user may read (all roots for admins). Callers wrap it in
 // `WITH RECURSIVE sub(id) AS (` ... ` UNION ALL ...)`.
@@ -1282,42 +1266,48 @@ func (s *SQLite) childFolderIDByLabel(ctx context.Context, parentID int, name st
 	return domain.InvalidID
 }
 
-func (s *SQLite) folderThumbnails(ctx context.Context, folderID int, limit int) []domain.ThumbnailRef {
-	query := `WITH RECURSIVE sub(id) AS (
-		SELECT ?
-		UNION ALL
-		SELECT f.id FROM media_folders f JOIN sub ON f.parent_id = sub.id AND f.show_as_child)
-	SELECT m.id FROM media m JOIN sub ON m.folder_id = sub.id
-	JOIN media_mime_types mmt ON mmt.value = m.mime_type
-	WHERE mmt.media_type <> 'document'
-	ORDER BY (m.gps <> '')*2 + (mmt.media_type = 'image') +
-		(CASE WHEN m.metadata_json <> '' AND m.metadata_json <> '{}' THEN 1 ELSE 0 END) DESC,
-		m.path ASC
-	LIMIT ?`
-	rows, err := s.db.QueryContext(ctx, query, folderID, limit)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-	refs := []domain.ThumbnailRef{}
-	seen := map[int]bool{}
-	for rows.Next() {
-		var mediaID int
-		if err := rows.Scan(&mediaID); err != nil || seen[mediaID] {
-			continue
-		}
-		seen[mediaID] = true
-		refs = append(refs, domain.ThumbnailRef{MediaID: mediaID, Index: 0})
-	}
-	return refs
-}
-
-func (s *SQLite) FolderThumbnailRefs(ctx context.Context, folderID int, limit int) ([]domain.ThumbnailRef, error) {
+// FolderCoverMedia returns the media a folder's cover is composed of. The best
+// candidates are picked by id first, so the sort does not carry whole rows.
+func (s *SQLite) FolderCoverMedia(ctx context.Context, folderID int, limit int) ([]domain.Media, error) {
 	var exists int
 	if err := s.db.QueryRowContext(ctx, `SELECT id FROM media_folders WHERE id = ?`, folderID).Scan(&exists); err != nil {
 		return nil, translateErr(err)
 	}
-	return s.folderThumbnails(ctx, folderID, limit), nil
+	query := `WITH RECURSIVE sub(id) AS (
+		SELECT ?
+		UNION ALL
+		SELECT f.id FROM media_folders f JOIN sub ON f.parent_id = sub.id AND f.show_as_child),
+	picked AS (SELECT m.id, (m.gps <> '')*2 + (mmt.media_type = 'image') +
+		(CASE WHEN m.metadata_json <> '' AND m.metadata_json <> '{}' THEN 1 ELSE 0 END) AS score
+		FROM media m JOIN sub ON m.folder_id = sub.id
+		JOIN media_mime_types mmt ON mmt.value = m.mime_type
+		WHERE mmt.media_type <> 'document'
+		ORDER BY score DESC, m.path ASC
+		LIMIT ?)
+	SELECT ` + mediaColumns + ` FROM picked JOIN media m ON m.id = picked.id
+	ORDER BY picked.score DESC, m.path ASC`
+	rows, err := s.db.QueryContext(ctx, query, folderID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.Media{}
+	for rows.Next() {
+		item, err := scanMedia(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	attachRelativePaths(ctx, s.db, out)
+	return out, nil
+}
+
+func (s *SQLite) StoredThumbnails(ctx context.Context) (domain.ThumbnailRefs, error) {
+	return storedThumbnails(ctx, s.db)
 }
 
 func (s *SQLite) Media(ctx context.Context, id int) (domain.Media, error) {
@@ -1331,7 +1321,7 @@ func (s *SQLite) Media(ctx context.Context, id int) (domain.Media, error) {
 	}
 	// Enrich trajectory
 	tmp := []domain.Media{item}
-	if err := s.enrichMediaTrajectory(ctx, tmp, 0); err == nil {
+	if err := attachTrajectoryFlags(ctx, s.db, tmp, 0); err == nil {
 		item = tmp[0]
 	}
 	return item, nil
@@ -1365,8 +1355,8 @@ func (s *SQLite) MediaBatch(ctx context.Context, ids []int) ([]domain.Media, err
 		return nil, err
 	}
 	rows.Close()
-	s.attachRelativePaths(ctx, out)
-	_ = s.enrichMediaTrajectory(ctx, out, 0)
+	attachRelativePaths(ctx, s.db, out)
+	_ = attachTrajectoryFlags(ctx, s.db, out, 0)
 	return out, nil
 }
 // MediaInFolders returns every media item inside the given folders,
@@ -1571,7 +1561,7 @@ func (s *SQLite) FavoriteMedia(ctx context.Context, userID, viewID int, admin bo
 	if err != nil {
 		return nil, err
 	}
-	s.attachRelativePaths(ctx, out)
+	attachRelativePaths(ctx, s.db, out)
 	return out, nil
 }
 
@@ -1620,7 +1610,7 @@ func (s *SQLite) FavoriteMediaExpanded(ctx context.Context, userID, viewID int, 
 	if err != nil {
 		return nil, err
 	}
-	s.attachRelativePaths(ctx, out)
+	attachRelativePaths(ctx, s.db, out)
 	return out, nil
 }
 
@@ -1657,38 +1647,6 @@ func (s *SQLite) IsFavorite(ctx context.Context, userID, mediaID int) (bool, err
 		JOIN favorite_views fv ON fv.id = fvi.favorite_view_id
 		WHERE fv.user_id = ? AND fvi.media_id = ?)`, userID, mediaID).Scan(&ok)
 	return ok, err
-}
-
-func (s *SQLite) FavoritesForUser(ctx context.Context, userID int, mediaIDs []int) (map[int]bool, error) {
-	if len(mediaIDs) == 0 {
-		return map[int]bool{}, nil
-	}
-	out := map[int]bool{}
-	for _, id := range mediaIDs {
-		out[id] = false
-	}
-	ph := make([]string, len(mediaIDs))
-	args := make([]any, 0, len(mediaIDs)+1)
-	args = append(args, userID)
-	for i, id := range mediaIDs {
-		ph[i] = "?"
-		args = append(args, id)
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT fvi.media_id FROM favorite_view_items fvi
-		JOIN favorite_views fv ON fv.id = fvi.favorite_view_id
-		WHERE fv.user_id = ? AND fvi.media_id IN (`+strings.Join(ph, ",")+`)`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id int
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out[id] = true
-	}
-	return out, rows.Err()
 }
 
 func (s *SQLite) UpdateGPS(ctx context.Context, id int, patch domain.GPSPatch) (domain.Media, error) {
@@ -1996,29 +1954,6 @@ func (s *SQLite) BulkUpdateMediaNotes(ctx context.Context, ids []int, folderIDs 
 	return out, rows.Err()
 }
 
-func (s *SQLite) queryMediaByIDs(ctx context.Context, idCond string, idArgs []any) ([]domain.Media, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+mediaColumns+` FROM media m WHERE m.id IN (`+idCond+`)`, idArgs...)
-	if err != nil {
-		return nil, err
-	}
-	var out []domain.Media
-	for rows.Next() {
-		item, err := scanMedia(rows)
-		if err != nil {
-			rows.Close()
-			return nil, err
-		}
-		out = append(out, item)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
-	}
-	rows.Close()
-	s.attachRelativePaths(ctx, out)
-	return out, nil
-}
-
 func (s *SQLite) GeotaggedMedia(ctx context.Context, userID int, admin bool, libraryID, folderID, favoriteID int) ([]domain.MapMedia, error) {
 	var query string
 	switch {
@@ -2099,16 +2034,12 @@ func (s *SQLite) GeotaggedMedia(ctx context.Context, userID int, admin bool, lib
 		return nil, err
 	}
 	out := []domain.MapMedia{}
-	roots := map[int]string{}
+	roots, err := loadLibraryRootPaths(ctx, s.db)
+	if err != nil {
+		return nil, err
+	}
 	for _, tuple := range tuples {
-		root, ok := roots[tuple.item.FolderID]
-		if !ok {
-			root = s.rootPathForFolder(ctx, tuple.item.FolderID)
-			roots[tuple.item.FolderID] = root
-		}
-		if root != "" {
-			tuple.item.RelativePath = strings.TrimPrefix(strings.TrimPrefix(tuple.item.Path, root), "/")
-		}
+		tuple.item.RelativePath = roots.relative(path.Dir(tuple.item.Path), tuple.item.Path)
 		out = append(out, domain.MapMedia{Media: tuple.item, LibraryID: tuple.libraryID})
 	}
 	if err := s.enrichMapMediaTrajectory(ctx, out, folderID); err != nil {
@@ -2298,102 +2229,18 @@ func (s *SQLite) MediaInArea(ctx context.Context, userID int, admin bool, librar
 		return nil, err
 	}
 	out := []domain.MapMedia{}
-	roots := map[int]string{}
+	roots, err := loadLibraryRootPaths(ctx, s.db)
+	if err != nil {
+		return nil, err
+	}
 	for _, tuple := range tuples {
-		root, ok := roots[tuple.item.FolderID]
-		if !ok {
-			root = s.rootPathForFolder(ctx, tuple.item.FolderID)
-			roots[tuple.item.FolderID] = root
-		}
-		if root != "" {
-			tuple.item.RelativePath = strings.TrimPrefix(strings.TrimPrefix(tuple.item.Path, root), "/")
-		}
+		tuple.item.RelativePath = roots.relative(path.Dir(tuple.item.Path), tuple.item.Path)
 		out = append(out, domain.MapMedia{Media: tuple.item, LibraryID: tuple.libraryID})
 	}
 	if err := s.enrichMapMediaTrajectory(ctx, out, folderID); err != nil {
 		return nil, err
 	}
 	return out, nil
-}
-
-// enrichMediaTrajectory applies trajectory flags to a batch of media. A marker
-// is keyed by the (media_id, folder_id) pair the user set it in — that folder is
-// the trajectory's owning context and need not be the media's own folder. When
-// scopeFolderID is > 0, only markers bound to exactly that folder are flagged
-// (so a marker set while viewing a child folder is not surfaced in a parent);
-// otherwise the flag follows the media's own folder.
-func (s *SQLite) enrichMediaTrajectory(ctx context.Context, items []domain.Media, scopeFolderID int) error {
-	if len(items) == 0 {
-		return nil
-	}
-	const batchSize = 400 // stay well under SQLite's variable-count limit
-	idToIdx := make(map[int]int, len(items))
-	for i, m := range items {
-		idToIdx[m.ID] = i
-	}
-	match := func(fid, mid int) bool {
-		if scopeFolderID > 0 {
-			return fid == scopeFolderID
-		}
-		idx, ok := idToIdx[mid]
-		return ok && items[idx].FolderID == fid
-	}
-	for start := 0; start < len(items); start += batchSize {
-		end := start + batchSize
-		if end > len(items) {
-			end = len(items)
-		}
-		ids := make([]any, end-start)
-		for i, m := range items[start:end] {
-			ids[i] = m.ID
-		}
-		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
-		// Starts
-		rows, err := s.db.QueryContext(ctx, `SELECT folder_id, media_id, name FROM trajectory_starts WHERE media_id IN (`+placeholders+`)`, ids...)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var fid, mid int
-			var name string
-			if err := rows.Scan(&fid, &mid, &name); err != nil {
-				rows.Close()
-				return err
-			}
-			if match(fid, mid) {
-				if idx, ok := idToIdx[mid]; ok {
-					items[idx].TrajectoryStart = true
-					items[idx].TrajectoryName = name
-				}
-			}
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		// Ends
-		rows, err = s.db.QueryContext(ctx, `SELECT folder_id, media_id FROM trajectory_ends WHERE media_id IN (`+placeholders+`)`, ids...)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var fid, mid int
-			if err := rows.Scan(&fid, &mid); err != nil {
-				rows.Close()
-				return err
-			}
-			if match(fid, mid) {
-				if idx, ok := idToIdx[mid]; ok {
-					items[idx].TrajectoryEnd = true
-				}
-			}
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // enrichEntriesTrajectory applies trajectory flags to the media rows inside an
@@ -2409,7 +2256,7 @@ func (s *SQLite) enrichEntriesTrajectory(ctx context.Context, out []domain.Entry
 	if len(medias) == 0 {
 		return nil
 	}
-	if err := s.enrichMediaTrajectory(ctx, medias, 0); err != nil {
+	if err := attachTrajectoryFlags(ctx, s.db, medias, 0); err != nil {
 		return err
 	}
 	mediaIdx := 0
@@ -2437,7 +2284,7 @@ func (s *SQLite) enrichMapMediaTrajectory(ctx context.Context, out []domain.MapM
 	for i, m := range out {
 		medias[i] = m.Media
 	}
-	if err := s.enrichMediaTrajectory(ctx, medias, scopeFolderID); err != nil {
+	if err := attachTrajectoryFlags(ctx, s.db, medias, scopeFolderID); err != nil {
 		return err
 	}
 	for i := range out {
@@ -2470,7 +2317,7 @@ func (s *SQLite) scopedMedia(ctx context.Context, rows *sql.Rows, scopeFolderID 
 		item.Favorite = favorite
 		out = append(out, item)
 	}
-	_ = s.enrichMediaTrajectory(ctx, out, scopeFolderID)
+	_ = attachTrajectoryFlags(ctx, s.db, out, scopeFolderID)
 	return out, rows.Err()
 }
 
@@ -2591,8 +2438,8 @@ func (s *SQLite) SetMediaActionError(ctx context.Context, id int, action, messag
 	return nil
 }
 
-func (s *SQLite) PruneFolder(ctx context.Context, rootFolderID int, keepFolders, keepMedia map[int]bool) (domain.ThumbnailCleanupRefs, error) {
-	none, removed := domain.ThumbnailCleanupRefs{}, domain.ThumbnailCleanupRefs{}
+func (s *SQLite) PruneFolder(ctx context.Context, rootFolderID int, keepFolders, keepMedia, skipFolders map[int]bool) (domain.ThumbnailRefs, error) {
+	none, removed := domain.ThumbnailRefs{}, domain.ThumbnailRefs{}
 	var exists int
 	if err := s.db.QueryRowContext(ctx, `SELECT id FROM media_folders WHERE id = ?`, rootFolderID).Scan(&exists); err != nil {
 		return none, translateErr(err)
@@ -2607,7 +2454,8 @@ func (s *SQLite) PruneFolder(ctx context.Context, rootFolderID int, keepFolders,
 	subtree := `WITH RECURSIVE sub(id) AS (
 		SELECT ?
 		UNION ALL
-		SELECT f.id FROM media_folders f JOIN sub ON f.parent_id = sub.id)`
+		SELECT f.id FROM media_folders f JOIN sub ON f.parent_id = sub.id
+		WHERE f.id NOT IN (SELECT id FROM media_library_prune_skip_folder))`
 	// SQLite caps bound variables at 32766, and pruning a large adopted root can
 	// keep tens of thousands of ids. Route the keep-set through temp tables with
 	// chunked inserts instead of an unbounded IN (...) list so pruning never
@@ -2618,15 +2466,22 @@ func (s *SQLite) PruneFolder(ctx context.Context, rootFolderID int, keepFolders,
 	if _, err := conn.ExecContext(ctx, `CREATE TEMP TABLE IF NOT EXISTS media_library_prune_keep_folder(id INTEGER PRIMARY KEY)`); err != nil {
 		return none, err
 	}
+	if _, err := conn.ExecContext(ctx, `CREATE TEMP TABLE IF NOT EXISTS media_library_prune_skip_folder(id INTEGER PRIMARY KEY)`); err != nil {
+		return none, err
+	}
 	if _, err := conn.ExecContext(ctx, `DELETE FROM media_library_prune_keep_media`); err != nil {
 		return none, err
 	}
 	if _, err := conn.ExecContext(ctx, `DELETE FROM media_library_prune_keep_folder`); err != nil {
 		return none, err
 	}
+	if _, err := conn.ExecContext(ctx, `DELETE FROM media_library_prune_skip_folder`); err != nil {
+		return none, err
+	}
 	defer func() {
 		_, _ = conn.ExecContext(ctx, `DROP TABLE IF EXISTS media_library_prune_keep_media`)
 		_, _ = conn.ExecContext(ctx, `DROP TABLE IF EXISTS media_library_prune_keep_folder`)
+		_, _ = conn.ExecContext(ctx, `DROP TABLE IF EXISTS media_library_prune_skip_folder`)
 	}()
 	// Media and folder ids live in separate namespaces, so they must stay in
 	// separate tables: a media id and a folder id can coincide numerically.
@@ -2634,6 +2489,9 @@ func (s *SQLite) PruneFolder(ctx context.Context, rootFolderID int, keepFolders,
 		return none, err
 	}
 	if err := keepIDsChunked(ctx, conn, "media_library_prune_keep_folder", keepFolders); err != nil {
+		return none, err
+	}
+	if err := keepIDsChunked(ctx, conn, "media_library_prune_skip_folder", skipFolders); err != nil {
 		return none, err
 	}
 	tx, err := conn.BeginTx(ctx, nil)
@@ -2698,13 +2556,13 @@ func keepIDsChunked(ctx context.Context, conn *sql.Conn, table string, ids map[i
 	return nil
 }
 
-func (s *SQLite) DeleteLibrary(ctx context.Context, id int) (domain.ThumbnailCleanupRefs, error) {
+func (s *SQLite) DeleteLibrary(ctx context.Context, id int) (domain.ThumbnailRefs, error) {
 	var exists int
 	if err := s.db.QueryRowContext(ctx, `SELECT id FROM libraries WHERE id = ?`, id).Scan(&exists); err != nil {
-		return domain.ThumbnailCleanupRefs{}, translateErr(err)
+		return domain.ThumbnailRefs{}, translateErr(err)
 	}
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM libraries WHERE id = ?`, id); err != nil {
-		return domain.ThumbnailCleanupRefs{}, err
+		return domain.ThumbnailRefs{}, err
 	}
 	return s.deleteUncovered(ctx)
 }
@@ -2712,8 +2570,8 @@ func (s *SQLite) DeleteLibrary(ctx context.Context, id int) (domain.ThumbnailCle
 // deleteUncovered removes media and folders no library root covers any more,
 // after a library or one of its roots was removed. Rows still beneath a root
 // of another library are kept. It returns the thumbnails that went with them.
-func (s *SQLite) deleteUncovered(ctx context.Context) (domain.ThumbnailCleanupRefs, error) {
-	none, removed := domain.ThumbnailCleanupRefs{}, domain.ThumbnailCleanupRefs{}
+func (s *SQLite) deleteUncovered(ctx context.Context) (domain.ThumbnailRefs, error) {
+	none, removed := domain.ThumbnailRefs{}, domain.ThumbnailRefs{}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return none, err
@@ -2793,32 +2651,32 @@ func (s *SQLite) CreateLibrary(ctx context.Context, library domain.Library) (dom
 	return library, nil
 }
 
-func (s *SQLite) UpdateLibrary(ctx context.Context, library domain.Library) (domain.ThumbnailCleanupRefs, error) {
+func (s *SQLite) UpdateLibrary(ctx context.Context, library domain.Library) (domain.ThumbnailRefs, error) {
 	name := strings.TrimSpace(library.Name)
 	if name == "" {
-		return domain.ThumbnailCleanupRefs{}, ErrConflict
+		return domain.ThumbnailRefs{}, ErrConflict
 	}
 	if _, err := s.loadLibrary(ctx, library.ID); err != nil {
-		return domain.ThumbnailCleanupRefs{}, err
+		return domain.ThumbnailRefs{}, err
 	}
 	if s.libraryNameExists(ctx, name, library.ID) {
-		return domain.ThumbnailCleanupRefs{}, ErrConflict
+		return domain.ThumbnailRefs{}, ErrConflict
 	}
 	roots, err := s.ensureRoots(ctx, library.Roots)
 	if err != nil {
-		return domain.ThumbnailCleanupRefs{}, err
+		return domain.ThumbnailRefs{}, err
 	}
 	if _, err := s.db.ExecContext(ctx, `UPDATE libraries SET name = ?, watch = ? WHERE id = ?`,
 		name, library.Watch, library.ID); err != nil {
-		return domain.ThumbnailCleanupRefs{}, err
+		return domain.ThumbnailRefs{}, err
 	}
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM library_roots WHERE library_id = ?`, library.ID); err != nil {
-		return domain.ThumbnailCleanupRefs{}, err
+		return domain.ThumbnailRefs{}, err
 	}
 	for _, root := range roots {
 		if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO library_roots(library_id, folder_id) VALUES(?,?)`,
 			library.ID, root.ID); err != nil {
-			return domain.ThumbnailCleanupRefs{}, err
+			return domain.ThumbnailRefs{}, err
 		}
 	}
 	// A removed root takes its index with it unless another library covers it.
@@ -3419,24 +3277,6 @@ func boolInt(value bool) int {
 	return 0
 }
 
-// idsIN builds an `id IN (...)` predicate from a set of IDs.
-func idsIN(ids map[int]bool) (string, []any) {
-	values := make([]int, 0, len(ids))
-	for id := range ids {
-		values = append(values, id)
-	}
-	sort.Ints(values)
-	if len(values) == 0 {
-		return "NULL", nil
-	}
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(values)), ",")
-	args := make([]any, len(values))
-	for i, id := range values {
-		args[i] = id
-	}
-	return placeholders, args
-}
-
 func (s *SQLite) FavoriteFolders(ctx context.Context, userID, viewID int) ([]domain.MediaFolder, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT mf.id, mf.parent_id, mf.path FROM favorite_folders ff JOIN media_folders mf ON mf.id = ff.folder_id WHERE ff.favorite_view_id = ?`, viewID)
 	if err != nil {
@@ -3461,7 +3301,10 @@ func (s *SQLite) FavoriteFolders(ctx context.Context, userID, viewID int) ([]dom
 		return nil, err
 	}
 	rows.Close()
-	roots := map[int]string{}
+	roots, err := loadLibraryRootPaths(ctx, s.db)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]domain.MediaFolder, 0, len(raw))
 	for _, r := range raw {
 		f := domain.MediaFolder{ID: r.id, Path: r.path}
@@ -3469,14 +3312,7 @@ func (s *SQLite) FavoriteFolders(ctx context.Context, userID, viewID int) ([]dom
 			f.ParentID = int(r.parentID.Int64)
 		}
 		f.Name = filepath.Base(f.Path)
-		root, ok := roots[f.ID]
-		if !ok {
-			root = s.rootPathForFolder(ctx, f.ID)
-			roots[f.ID] = root
-		}
-		if root != "" {
-			f.RelativePath = strings.TrimPrefix(strings.TrimPrefix(f.Path, root), "/")
-		}
+		f.RelativePath = roots.relative(f.Path, f.Path)
 		out = append(out, f)
 	}
 	return out, nil

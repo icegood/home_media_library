@@ -66,7 +66,6 @@ type Store interface {
 	SetFavoriteFolder(ctx context.Context, userID, viewID, folderID int, favorite bool) error
 	SetFavorite(ctx context.Context, userID, viewID, mediaID int, favorite bool) (domain.Media, error)
 	IsFavorite(ctx context.Context, userID, mediaID int) (bool, error)
-	FavoritesForUser(ctx context.Context, userID int, mediaIDs []int) (map[int]bool, error)
 	UpdateGPS(ctx context.Context, id int, patch domain.GPSPatch) (domain.Media, error)
 	UpdateMediaDetails(ctx context.Context, id int, patch domain.MediaDetailsPatch) (domain.Media, error)
 	MediaAdjust(ctx context.Context, mediaID int) (domain.MediaAdjust, error)
@@ -96,18 +95,22 @@ type Store interface {
 	SetMediaActionError(ctx context.Context, id int, action, message string) error
 	// PruneFolder, UpdateLibrary and DeleteLibrary return the thumbnails of the
 	// media and folders they removed, so the caller can delete the files.
-	PruneFolder(ctx context.Context, rootFolderID int, keepFolders, keepMedia map[int]bool) (domain.ThumbnailCleanupRefs, error)
+	// PruneFolder leaves everything beneath skipFolders untouched.
+	PruneFolder(ctx context.Context, rootFolderID int, keepFolders, keepMedia, skipFolders map[int]bool) (domain.ThumbnailRefs, error)
 	CreateLibrary(ctx context.Context, library domain.Library) (domain.Library, error)
-	UpdateLibrary(ctx context.Context, library domain.Library) (domain.ThumbnailCleanupRefs, error)
+	UpdateLibrary(ctx context.Context, library domain.Library) (domain.ThumbnailRefs, error)
 	MoveLibraryPath(ctx context.Context, libraryID int, oldPath, newPath string) (domain.LibraryPathMoveResult, error)
-	DeleteLibrary(ctx context.Context, id int) (domain.ThumbnailCleanupRefs, error)
+	DeleteLibrary(ctx context.Context, id int) (domain.ThumbnailRefs, error)
 	LibraryAccess(ctx context.Context, libraryID int) ([]domain.LibraryUserAccess, error)
 	SetAccess(ctx context.Context, libraryID, userID int, allowed bool) error
 	UpsertFolder(ctx context.Context, folder domain.MediaFolder) (domain.MediaFolder, error)
 	UpsertMedia(ctx context.Context, media domain.Media) (domain.Media, error)
 	Thumbnail(ctx context.Context, mediaID int, index int) (domain.Thumbnail, error)
 	FolderThumbnailFile(ctx context.Context, folderID int) (domain.FolderThumbnail, error)
-	FolderThumbnailRefs(ctx context.Context, folderID int, limit int) ([]domain.ThumbnailRef, error)
+	FolderCoverMedia(ctx context.Context, folderID int, limit int) ([]domain.Media, error)
+	// StoredThumbnails lists every thumbnail and folder cover row, for jobs that
+	// compare them with the files on disk.
+	StoredThumbnails(ctx context.Context) (domain.ThumbnailRefs, error)
 	UpsertFolderThumbnail(ctx context.Context, thumbnail domain.FolderThumbnail) error
 	UpsertThumbnail(ctx context.Context, thumbnail domain.Thumbnail) error
 	SaveJob(ctx context.Context, job domain.BackgroundJob) error

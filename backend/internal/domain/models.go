@@ -420,9 +420,8 @@ type ThumbnailRef struct {
 	Index   int `json:"index"`
 }
 
-// ThumbnailCleanupRefs are thumbnails whose rows were deleted with their media
-// or folder and whose files are left to delete.
-type ThumbnailCleanupRefs struct {
+// ThumbnailRefs identifies media thumbnails and, by folder id, folder covers.
+type ThumbnailRefs struct {
 	Media   []ThumbnailRef
 	Folders []int
 }

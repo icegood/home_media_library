@@ -2096,7 +2096,7 @@ func parseIndexedThumbnailName(name string) (int, int, bool) {
 }
 
 // cleanupThumbnailRefs deletes the files of thumbnails whose rows are gone.
-func (a *API) cleanupThumbnailRefs(refs domain.ThumbnailCleanupRefs) {
+func (a *API) cleanupThumbnailRefs(refs domain.ThumbnailRefs) {
 	mediaDirs := map[string]bool{}
 	for _, ref := range refs.Media {
 		target := a.thumbnailPath(ref.MediaID, ref.Index)
@@ -2328,7 +2328,7 @@ func (a *API) folderThumbnail(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) folderThumbnailRefs(ctx context.Context, folderID, limit int) []domain.ThumbnailRef {
 	provider, ok := a.Store.(interface {
-		FolderThumbnailRefs(context.Context, int, int) ([]domain.ThumbnailRef, error)
+		FolderCoverMedia(context.Context, int, int) ([]domain.Media, error)
 	})
 	if !ok {
 		return nil
@@ -2340,10 +2340,11 @@ func (a *API) folderThumbnailRefs(ctx context.Context, folderID, limit int) []do
 		return refs
 	}
 	a.folderRefsMu.Unlock()
-	refs, err := provider.FolderThumbnailRefs(ctx, folderID, limit)
+	covers, err := provider.FolderCoverMedia(ctx, folderID, limit)
 	if err != nil {
 		return nil
 	}
+	refs := coverRefs(covers)
 	a.folderRefsMu.Lock()
 	if a.folderRefs == nil {
 		a.folderRefs = map[int]folderRefsEntry{}
@@ -2353,7 +2354,7 @@ func (a *API) folderThumbnailRefs(ctx context.Context, folderID, limit int) []do
 	return refs
 }
 
-func (a *API) generateFolderThumbnail(ctx context.Context, folderID int, refs []domain.ThumbnailRef, target string) error {
+func (a *API) generateFolderThumbnail(ctx context.Context, folderID int, covers []domain.Media, target string) error {
 	width, height := a.thumbnailDimensions(ctx)
 	part := width / 3
 	if part < 1 {
@@ -2364,19 +2365,10 @@ func (a *API) generateFolderThumbnail(ctx context.Context, folderID int, refs []
 		return err
 	}
 	_ = os.Chmod(targetDir, 0o770)
-	items, err := a.mediaForRefs(ctx, refs)
-	if err != nil {
-		return err
-	}
 	inputs := []string{}
 	filters := []string{}
 	for index := 0; index < 3; index++ {
-		ref := refs[index%len(refs)]
-		item, ok := items[ref.MediaID]
-		if !ok {
-			return fmt.Errorf("source media %d for folder thumbnail not found", ref.MediaID)
-		}
-		sourceThumb, err := a.ensureThumbnailForItem(ctx, item, ref.Index)
+		sourceThumb, err := a.ensureThumbnailForItem(ctx, covers[index%len(covers)], 0)
 		if err != nil {
 			return err
 		}
@@ -2401,34 +2393,18 @@ func (a *API) generateFolderThumbnail(ctx context.Context, folderID int, refs []
 		return err
 	}
 	_ = os.Chmod(target, 0o660)
-	if err := a.storeFor(ctx).UpsertFolderThumbnail(ctx, domain.FolderThumbnail{FolderID: folderID, MIMEType: "image/jpeg", Sources: refs}); err != nil {
+	if err := a.storeFor(ctx).UpsertFolderThumbnail(ctx, domain.FolderThumbnail{FolderID: folderID, MIMEType: "image/jpeg", Sources: coverRefs(covers)}); err != nil {
 		return err
 	}
 	return nil
 }
 
-func (a *API) mediaForRefs(ctx context.Context, refs []domain.ThumbnailRef) (map[int]domain.Media, error) {
-	if len(refs) == 0 {
-		return map[int]domain.Media{}, nil
+func coverRefs(covers []domain.Media) []domain.ThumbnailRef {
+	refs := make([]domain.ThumbnailRef, len(covers))
+	for index, item := range covers {
+		refs[index] = domain.ThumbnailRef{MediaID: item.ID}
 	}
-	ids := make([]int, 0, len(refs))
-	seen := make(map[int]bool, len(refs))
-	for _, ref := range refs {
-		if seen[ref.MediaID] {
-			continue
-		}
-		seen[ref.MediaID] = true
-		ids = append(ids, ref.MediaID)
-	}
-	items, err := a.jobStore().MediaBatch(ctx, ids)
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[int]domain.Media, len(items))
-	for _, item := range items {
-		out[item.ID] = item
-	}
-	return out, nil
+	return refs
 }
 
 func (a *API) ensureThumbnailForItem(ctx context.Context, item domain.Media, index int) (string, error) {
@@ -3260,6 +3236,23 @@ func (a *API) startOrphanThumbnailCleanupJob() JobStatus {
 	})
 }
 
+// storedThumbnailSets loads the thumbnail and folder cover rows for lookups.
+func (a *API) storedThumbnailSets(ctx context.Context) (map[domain.ThumbnailRef]bool, map[int]bool, error) {
+	stored, err := a.storeFor(ctx).StoredThumbnails(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	media := make(map[domain.ThumbnailRef]bool, len(stored.Media))
+	for _, ref := range stored.Media {
+		media[ref] = true
+	}
+	covers := make(map[int]bool, len(stored.Folders))
+	for _, id := range stored.Folders {
+		covers[id] = true
+	}
+	return media, covers, nil
+}
+
 func (a *API) runOrphanThumbnailCleanupJob(job *JobStatus) error {
 	ctx := a.jobContext(context.Background(), job.ID)
 	type cleanupTask struct {
@@ -3337,13 +3330,24 @@ func (a *API) runOrphanThumbnailCleanupJob(job *JobStatus) error {
 		}
 	}
 	a.updateJob(job.ID, func(job *JobStatus) { job.Total = len(tasks) })
+	storedMedia, storedCovers, err := a.storedThumbnailSets(ctx)
+	if err != nil {
+		return err
+	}
 	for _, task := range tasks {
 		if err := a.waitJobRunnable(ctx, job.ID); err != nil {
 			return err
 		}
 		a.updateJob(job.ID, func(job *JobStatus) { job.CurrentPath = task.path })
-		keep := false
-		if task.folderID != 0 {
+		keep := storedCovers[task.folderID]
+		if task.folderID == 0 {
+			keep = storedMedia[domain.ThumbnailRef{MediaID: task.mediaID, Index: task.index}]
+		}
+		// A file without a row may have just been written by a thumbnail job, so
+		// it is looked up again before it is deleted.
+		if keep {
+			err = nil
+		} else if task.folderID != 0 {
 			_, err = a.storeFor(ctx).FolderThumbnailFile(ctx, task.folderID)
 			keep = err == nil
 		} else {
@@ -3386,6 +3390,10 @@ func (a *API) runThumbnailJob(job *JobStatus, library domain.Library, rootID int
 	}
 	if foldersOnly {
 		items = nil
+	}
+	storedMedia, storedCovers, err := a.storedThumbnailSets(ctx)
+	if err != nil {
+		return err
 	}
 	total := 0
 	for _, item := range items {
@@ -3431,9 +3439,12 @@ func (a *API) runThumbnailJob(job *JobStatus, library domain.Library, rootID int
 				a.updateJob(job.ID, func(job *JobStatus) { job.CurrentPath = item.RelativePath })
 				// A stored thumbnail error is a statistic, not a lock: it never
 				// keeps an item out of a refresh. Recreate deletes the file so it
-				// is rebuilt, and missing-only leaves an existing thumbnail alone
-				// inside ensureThumbnailForItem, which is the only "already done"
-				// check there is.
+				// is rebuilt; missing-only leaves a thumbnail alone that has both
+				// its row and its file.
+				if !recreate && storedMedia[domain.ThumbnailRef{MediaID: item.ID, Index: index}] && usableThumbnail(a.thumbnailPath(item.ID, index)) {
+					a.updateJob(job.ID, func(job *JobStatus) { job.Processed++ })
+					return nil
+				}
 				if recreate {
 					_ = os.Remove(a.thumbnailPath(item.ID, index))
 				}
@@ -3459,19 +3470,25 @@ func (a *API) runThumbnailJob(job *JobStatus, library domain.Library, rootID int
 			return err
 		}
 		a.updateJob(job.ID, func(job *JobStatus) { job.CurrentPath = folder.RelativePath })
-		refs, err := a.storeFor(ctx).FolderThumbnailRefs(ctx, folder.ID, 3)
-		if err != nil || len(refs) == 0 {
+		target := a.folderThumbnailPath(folder.ID)
+		if !recreate && storedCovers[folder.ID] {
+			if _, err := os.Stat(target); err == nil {
+				a.updateJob(job.ID, func(job *JobStatus) { job.Processed++ })
+				continue
+			}
+		}
+		covers, err := a.storeFor(ctx).FolderCoverMedia(ctx, folder.ID, 3)
+		if err != nil || len(covers) == 0 {
 			a.updateJob(job.ID, func(job *JobStatus) { job.Processed++ })
 			continue
 		}
-		target := a.folderThumbnailPath(folder.ID)
 		if recreate {
 			_ = os.Remove(target)
 		}
 		if _, err := os.Stat(target); errors.Is(err, os.ErrNotExist) {
-			err = a.generateFolderThumbnail(ctx, folder.ID, refs, target)
+			err = a.generateFolderThumbnail(ctx, folder.ID, covers, target)
 		} else if err == nil {
-			err = a.storeFor(ctx).UpsertFolderThumbnail(ctx, domain.FolderThumbnail{FolderID: folder.ID, MIMEType: "image/jpeg", Sources: refs})
+			err = a.storeFor(ctx).UpsertFolderThumbnail(ctx, domain.FolderThumbnail{FolderID: folder.ID, MIMEType: "image/jpeg", Sources: coverRefs(covers)})
 		}
 		if err != nil {
 			applog.Printf(applog.Error, "folder thumbnail failed for %s: %s", folder.RelativePath, err)

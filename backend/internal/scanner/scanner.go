@@ -36,16 +36,16 @@ type Scanner struct {
 	Paused func() bool
 	// Removed, when set, receives the thumbnails of vanished media and folders
 	// each time a scanned root or folder has been pruned.
-	Removed func(refs domain.ThumbnailCleanupRefs)
+	Removed func(refs domain.ThumbnailRefs)
 }
 
-func (s Scanner) WithRemoved(removed func(refs domain.ThumbnailCleanupRefs)) Scanner {
+func (s Scanner) WithRemoved(removed func(refs domain.ThumbnailRefs)) Scanner {
 	s.Removed = removed
 	return s
 }
 
-func (s Scanner) prune(ctx context.Context, folderID int, keepFolders, keepMedia map[int]bool) error {
-	refs, err := s.Store.PruneFolder(ctx, folderID, keepFolders, keepMedia)
+func (s Scanner) prune(ctx context.Context, folderID int, keepFolders, keepMedia, skipFolders map[int]bool) error {
+	refs, err := s.Store.PruneFolder(ctx, folderID, keepFolders, keepMedia, skipFolders)
 	if err != nil {
 		return err
 	}
@@ -120,6 +120,7 @@ func (s Scanner) scanRoot(ctx context.Context, _ domain.Library, mapping domain.
 func (s Scanner) walk(ctx context.Context, root, start string, startID int) error {
 	seenFolders := map[int]bool{startID: true}
 	seenMedia := map[int]bool{}
+	skipFolders := map[int]bool{}
 	var seenMediaMu sync.Mutex
 	folderIDs := map[string]int{filepath.Clean(start): startID}
 	type mediaTask struct {
@@ -148,9 +149,7 @@ func (s Scanner) walk(ctx context.Context, root, start string, startID int) erro
 			applog.Printf(applog.Warn, "scan skipped %s: %v", filePath, walkErr)
 			if entry.IsDir() {
 				if id, ok := folderIDs[filepath.Clean(filePath)]; ok {
-					if err := s.keepIndexedSubtree(ctx, id, seenFolders, seenMedia); err != nil {
-						return err
-					}
+					skipFolders[id] = true
 				}
 				return filepath.SkipDir
 			}
@@ -224,7 +223,7 @@ func (s Scanner) walk(ctx context.Context, root, start string, startID int) erro
 			if err := s.WorkerPool.Wait(ctx, s.JobID); err != nil {
 				return err
 			}
-			return s.prune(ctx, startID, seenFolders, seenMedia)
+			return s.prune(ctx, startID, seenFolders, seenMedia, skipFolders)
 		}
 		for _, task := range tasks {
 			if err := ctx.Err(); err != nil {
@@ -242,7 +241,7 @@ func (s Scanner) walk(ctx context.Context, root, start string, startID int) erro
 			seenMediaMu.Unlock()
 		}
 	}
-	return s.prune(ctx, startID, seenFolders, seenMedia)
+	return s.prune(ctx, startID, seenFolders, seenMedia, skipFolders)
 }
 
 func (s Scanner) importMedia(ctx context.Context, root, filePath string, mimeType string, parentID int) (int, error) {
@@ -299,26 +298,6 @@ func (s Scanner) importMedia(ctx context.Context, root, filePath string, mimeTyp
 		return domain.InvalidID, err
 	}
 	return media.ID, nil
-}
-
-// keepIndexedSubtree marks every folder and media row already stored beneath
-// folderID as seen, so pruning leaves a subtree the walk could not read alone.
-func (s Scanner) keepIndexedSubtree(ctx context.Context, folderID int, folders, media map[int]bool) error {
-	subFolders, err := s.Store.FoldersForSubtree(ctx, folderID)
-	if err != nil {
-		return err
-	}
-	for _, folder := range subFolders {
-		folders[folder.ID] = true
-	}
-	items, err := s.Store.MediaForSubtree(ctx, folderID)
-	if err != nil {
-		return err
-	}
-	for _, item := range items {
-		media[item.ID] = true
-	}
-	return nil
 }
 
 func (s Scanner) mimeTypeForPath(ctx context.Context, path string) (string, bool) {

@@ -914,6 +914,62 @@ func TestSQLiteAccessControlForRegularUser(t *testing.T) {
 	}
 }
 
+func TestSQLitePruneFolderLeavesSkippedSubtreeUntouched(t *testing.T) {
+	repository, _ := openSQLite(t)
+	ctx := context.Background()
+	root := filepath.Join(t.TempDir(), "photos")
+	library, err := repository.CreateLibrary(ctx, domain.Library{ID: domain.InvalidID, Name: "Photos", Roots: []domain.LibraryRoot{{ID: domain.InvalidID, Path: root}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootID := library.Roots[0].ID
+	addFolder := func(parentID int, relative string) domain.MediaFolder {
+		t.Helper()
+		folder, err := repository.UpsertFolder(ctx, domain.MediaFolder{ID: domain.InvalidID, ParentID: parentID, Path: filepath.Join(root, relative), RelativePath: relative})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return folder
+	}
+	addMedia := func(folder domain.MediaFolder) domain.Media {
+		t.Helper()
+		media, err := repository.UpsertMedia(ctx, domain.Media{ID: domain.InvalidID, FolderID: folder.ID, Path: filepath.Join(folder.Path, "one.jpg"), Name: "one.jpg", Kind: domain.KindImage, MIMEType: "image/jpeg"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return media
+	}
+	locked := addFolder(rootID, "Locked")
+	inner := addFolder(locked.ID, "Locked/Inner")
+	gone := addFolder(rootID, "Gone")
+	lockedMedia, innerMedia, goneMedia := addMedia(locked), addMedia(inner), addMedia(gone)
+	if _, err := repository.PruneFolder(ctx, rootID, map[int]bool{rootID: true, locked.ID: true}, nil, map[int]bool{locked.ID: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int{lockedMedia.ID, innerMedia.ID} {
+		if _, err := repository.Media(ctx, id); err != nil {
+			t.Fatalf("media %d beneath the skipped folder was pruned: %v", id, err)
+		}
+	}
+	if _, err := repository.Folder(ctx, inner.ID); err != nil {
+		t.Fatalf("folder beneath the skipped folder was pruned: %v", err)
+	}
+	if _, err := repository.Media(ctx, goneMedia.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("vanished media outside the skipped folder was kept: %v", err)
+	}
+	if _, err := repository.Folder(ctx, gone.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("vanished folder outside the skipped folder was kept: %v", err)
+	}
+	// Covers and relative paths come from single queries over the remaining rows.
+	covers, err := repository.FolderCoverMedia(ctx, rootID, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(covers) != 2 || covers[0].RelativePath != "Locked/Inner/one.jpg" || covers[1].RelativePath != "Locked/one.jpg" {
+		t.Fatalf("cover media = %#v", covers)
+	}
+}
+
 func TestSQLitePruneFolderKeepsRoot(t *testing.T) {
 	repository, _ := openSQLite(t)
 	root := filepath.Join(t.TempDir(), "photos")
@@ -951,7 +1007,7 @@ func TestSQLitePruneFolderKeepsRoot(t *testing.T) {
 		}
 	}
 	removed, err := repository.PruneFolder(context.Background(), library.Roots[0].ID,
-		map[int]bool{folder.ID: true}, map[int]bool{kept.ID: true})
+		map[int]bool{folder.ID: true}, map[int]bool{kept.ID: true}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

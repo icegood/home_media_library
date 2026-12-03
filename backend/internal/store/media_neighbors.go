@@ -121,7 +121,7 @@ func mediaNeighborsSQL(driver string, scopeLibrary bool, scopeID int, userID int
 // mediaNeighbors resolves the anchor media and its before/after window. It is
 // shared by the SQLite and Postgres stores; the only driver-specific pieces
 // (placeholder syntax, case-insensitive name collation) live in mediaNeighborsSQL.
-func mediaNeighbors(ctx context.Context, db *sql.DB, enrich func(context.Context, []domain.Media, int) error, driver string, userID, libraryID, folderID, anchorID int, sort, kind, gps string, before, after int) (domain.MediaNeighbors, error) {
+func mediaNeighbors(ctx context.Context, db *sql.DB, driver string, userID, libraryID, folderID, anchorID int, sort, kind, gps string, before, after int) (domain.MediaNeighbors, error) {
 	if sort != "name" && sort != "date" && sort != "date-asc" {
 		sort = "name"
 	}
@@ -177,18 +177,18 @@ func mediaNeighbors(ctx context.Context, db *sql.DB, enrich func(context.Context
 			return result, err
 		}
 	}
-	_ = enrich(ctx, result.Before, 0)
-	_ = enrich(ctx, result.After, 0)
+	_ = attachTrajectoryFlags(ctx, db, result.Before, 0)
+	_ = attachTrajectoryFlags(ctx, db, result.After, 0)
 	enriched := []domain.Media{result.Anchor}
-	_ = enrich(ctx, enriched, 0)
+	_ = attachTrajectoryFlags(ctx, db, enriched, 0)
 	result.Anchor = enriched[0]
 	return result, nil
 }
 
 func (s *SQLite) MediaNeighbors(ctx context.Context, userID, libraryID, folderID, anchorID int, sort, kind, gps string, before, after int) (domain.MediaNeighbors, error) {
-	return mediaNeighbors(ctx, s.db, s.enrichMediaTrajectory, "sqlite", userID, libraryID, folderID, anchorID, sort, kind, gps, before, after)
+	return mediaNeighbors(ctx, s.db, "sqlite", userID, libraryID, folderID, anchorID, sort, kind, gps, before, after)
 }
 
 func (s *Postgres) MediaNeighbors(ctx context.Context, userID, libraryID, folderID, anchorID int, sort, kind, gps string, before, after int) (domain.MediaNeighbors, error) {
-	return mediaNeighbors(ctx, s.db, s.enrichMediaTrajectory, "postgres", userID, libraryID, folderID, anchorID, sort, kind, gps, before, after)
+	return mediaNeighbors(ctx, s.db, "postgres", userID, libraryID, folderID, anchorID, sort, kind, gps, before, after)
 }

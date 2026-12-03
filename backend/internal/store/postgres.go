@@ -133,22 +133,6 @@ func pgPlaceholders(query string, args []any, start int) (string, []any) {
 	return b.String(), args
 }
 
-// idsINPostgres is the Postgres variant of idsIN: numbered placeholders
-// starting at start.
-func idsINPostgres(ids map[int]bool, start int) (string, []any) {
-	values := idSlice(ids)
-	if len(values) == 0 {
-		return "NULL", nil
-	}
-	parts := make([]string, len(values))
-	args := make([]any, len(values))
-	for i, id := range values {
-		parts[i] = "$" + strconv.Itoa(start+i)
-		args[i] = id
-	}
-	return strings.Join(parts, ","), args
-}
-
 // idSlice returns the sorted ids of a keep-set map as an int slice for passing
 // to Postgres as a single array parameter.
 func idSlice(ids map[int]bool) []int {
@@ -1078,42 +1062,48 @@ func (s *Postgres) childFolderIDByLabel(ctx context.Context, parentID int, name 
 	return domain.InvalidID
 }
 
-func (s *Postgres) folderThumbnails(ctx context.Context, folderID int, limit int) []domain.ThumbnailRef {
-	query := `WITH RECURSIVE sub(id) AS (
-		SELECT $1::bigint
-		UNION ALL
-		SELECT f.id FROM media_folders f JOIN sub ON f.parent_id = sub.id AND f.show_as_child)
-	SELECT m.id FROM media m JOIN sub ON m.folder_id = sub.id
-	JOIN media_mime_types mmt ON mmt.value = m.mime_type
-	WHERE mmt.media_type <> 'document'
-	ORDER BY (CASE WHEN m.gps <> '' THEN 1 ELSE 0 END)*2 + (CASE WHEN mmt.media_type = 'image' THEN 1 ELSE 0 END) +
-		(CASE WHEN m.metadata_json <> '{}'::jsonb THEN 1 ELSE 0 END) DESC,
-		m.path ASC
-	LIMIT $2`
-	rows, err := s.db.QueryContext(ctx, query, folderID, limit)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-	refs := []domain.ThumbnailRef{}
-	seen := map[int]bool{}
-	for rows.Next() {
-		var mediaID int
-		if err := rows.Scan(&mediaID); err != nil || seen[mediaID] {
-			continue
-		}
-		seen[mediaID] = true
-		refs = append(refs, domain.ThumbnailRef{MediaID: mediaID, Index: 0})
-	}
-	return refs
-}
-
-func (s *Postgres) FolderThumbnailRefs(ctx context.Context, folderID int, limit int) ([]domain.ThumbnailRef, error) {
+// FolderCoverMedia returns the media a folder's cover is composed of. The best
+// candidates are picked by id first, so the sort does not carry whole rows.
+func (s *Postgres) FolderCoverMedia(ctx context.Context, folderID int, limit int) ([]domain.Media, error) {
 	var exists int
 	if err := s.db.QueryRowContext(ctx, `SELECT id FROM media_folders WHERE id = $1`, folderID).Scan(&exists); err != nil {
 		return nil, translateErr(err)
 	}
-	return s.folderThumbnails(ctx, folderID, limit), nil
+	query := `WITH RECURSIVE sub(id) AS (
+		SELECT $1::bigint
+		UNION ALL
+		SELECT f.id FROM media_folders f JOIN sub ON f.parent_id = sub.id AND f.show_as_child),
+	picked AS (SELECT m.id, (CASE WHEN m.gps <> '' THEN 1 ELSE 0 END)*2 + (CASE WHEN mmt.media_type = 'image' THEN 1 ELSE 0 END) +
+		(CASE WHEN m.metadata_json <> '{}'::jsonb THEN 1 ELSE 0 END) AS score
+		FROM media m JOIN sub ON m.folder_id = sub.id
+		JOIN media_mime_types mmt ON mmt.value = m.mime_type
+		WHERE mmt.media_type <> 'document'
+		ORDER BY score DESC, m.path ASC
+		LIMIT $2)
+	SELECT ` + mediaColumns + ` FROM picked JOIN media m ON m.id = picked.id
+	ORDER BY picked.score DESC, m.path ASC`
+	rows, err := s.db.QueryContext(ctx, query, folderID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.Media{}
+	for rows.Next() {
+		item, err := scanMedia(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	attachRelativePaths(ctx, s.db, out)
+	return out, nil
+}
+
+func (s *Postgres) StoredThumbnails(ctx context.Context) (domain.ThumbnailRefs, error) {
+	return storedThumbnails(ctx, s.db)
 }
 
 func (s *Postgres) Media(ctx context.Context, id int) (domain.Media, error) {
@@ -1124,7 +1114,7 @@ func (s *Postgres) Media(ctx context.Context, id int) (domain.Media, error) {
 	}
 	item.RelativePath = s.relativePath(ctx, item.FolderID, item.Path)
 	tmp := []domain.Media{item}
-	if err := s.enrichMediaTrajectory(ctx, tmp, 0); err == nil {
+	if err := attachTrajectoryFlags(ctx, s.db, tmp, 0); err == nil {
 		item = tmp[0]
 	}
 	return item, nil
@@ -1157,8 +1147,8 @@ func (s *Postgres) MediaBatch(ctx context.Context, ids []int) ([]domain.Media, e
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	s.attachRelativePaths(ctx, out)
-	_ = s.enrichMediaTrajectory(ctx, out, 0)
+	attachRelativePaths(ctx, s.db, out)
+	_ = attachTrajectoryFlags(ctx, s.db, out, 0)
 	return out, nil
 }
 // MediaInFolders returns every media item inside the given folders,
@@ -1358,7 +1348,7 @@ func (s *Postgres) FavoriteMedia(ctx context.Context, userID, viewID int, admin 
 		item.Favorite = true
 		out = append(out, item)
 	}
-	s.attachRelativePaths(ctx, out)
+	attachRelativePaths(ctx, s.db, out)
 	return out, rows.Err()
 }
 
@@ -1405,7 +1395,7 @@ func (s *Postgres) FavoriteMediaExpanded(ctx context.Context, userID, viewID int
 		item.Favorite = true
 		out = append(out, item)
 	}
-	s.attachRelativePaths(ctx, out)
+	attachRelativePaths(ctx, s.db, out)
 	return out, rows.Err()
 }
 
@@ -1442,38 +1432,6 @@ func (s *Postgres) IsFavorite(ctx context.Context, userID, mediaID int) (bool, e
 		JOIN favorite_views fv ON fv.id = fvi.favorite_view_id
 		WHERE fv.user_id = $1 AND fvi.media_id = $2)`, userID, mediaID).Scan(&ok)
 	return ok, err
-}
-
-func (s *Postgres) FavoritesForUser(ctx context.Context, userID int, mediaIDs []int) (map[int]bool, error) {
-	if len(mediaIDs) == 0 {
-		return map[int]bool{}, nil
-	}
-	out := map[int]bool{}
-	for _, id := range mediaIDs {
-		out[id] = false
-	}
-	ph := make([]string, len(mediaIDs))
-	args := make([]any, 0, len(mediaIDs)+1)
-	args = append(args, userID)
-	for i, id := range mediaIDs {
-		ph[i] = "$" + fmt.Sprintf("%d", i+2)
-		args = append(args, id)
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT fvi.media_id FROM favorite_view_items fvi
-		JOIN favorite_views fv ON fv.id = fvi.favorite_view_id
-		WHERE fv.user_id = $1 AND fvi.media_id IN (`+strings.Join(ph, ",")+`)`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id int
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out[id] = true
-	}
-	return out, rows.Err()
 }
 
 func (s *Postgres) UpdateGPS(ctx context.Context, id int, patch domain.GPSPatch) (domain.Media, error) {
@@ -1785,24 +1743,6 @@ func (s *Postgres) BulkUpdateMediaShiftTime(ctx context.Context, ids []int, fold
 	return out, rows.Err()
 }
 
-func (s *Postgres) queryMediaByIDs(ctx context.Context, idCond string, idArgs []any) ([]domain.Media, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+mediaColumns+` FROM media m WHERE m.id IN (`+idCond+`)`, idArgs...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []domain.Media
-	for rows.Next() {
-		item, err := scanMedia(rows)
-		if err != nil {
-			return nil, err
-		}
-		item.RelativePath = s.relativePath(ctx, item.FolderID, item.Path)
-		out = append(out, item)
-	}
-	return out, rows.Err()
-}
-
 func (s *Postgres) GeotaggedMedia(ctx context.Context, userID int, admin bool, libraryID, folderID, favoriteID int) ([]domain.MapMedia, error) {
 	var query string
 	switch {
@@ -1859,27 +1799,23 @@ func (s *Postgres) GeotaggedMedia(ctx context.Context, userID int, admin bool, l
 		}
 	}
 	query, args = pgFavoriteMapFilter(query, args, favoriteID)
+	roots, err := loadLibraryRootPaths(ctx, s.db)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []domain.MapMedia{}
-	roots := map[int]string{}
 	for rows.Next() {
 		var libraryID int
 		item, err := scanMedia(rows, &libraryID)
 		if err != nil {
 			return nil, err
 		}
-		root, ok := roots[item.FolderID]
-		if !ok {
-			root = s.rootPathForFolder(ctx, item.FolderID)
-			roots[item.FolderID] = root
-		}
-		if root != "" {
-			item.RelativePath = strings.TrimPrefix(strings.TrimPrefix(item.Path, root), "/")
-		}
+		item.RelativePath = roots.relative(path.Dir(item.Path), item.Path)
 		out = append(out, domain.MapMedia{Media: item, LibraryID: libraryID})
 	}
 	if err := s.enrichMapMediaTrajectory(ctx, out, folderID); err != nil {
@@ -2046,115 +1982,29 @@ func (s *Postgres) MediaInArea(ctx context.Context, userID int, admin bool, libr
 		args = append(args, 0, userID)
 	}
 	query, args = pgFavoriteMapFilter(query, args, favoriteID)
+	roots, err := loadLibraryRootPaths(ctx, s.db)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []domain.MapMedia{}
-	roots := map[int]string{}
 	for rows.Next() {
 		var libraryID int
 		item, err := scanMedia(rows, &libraryID)
 		if err != nil {
 			return nil, err
 		}
-		root, ok := roots[item.FolderID]
-		if !ok {
-			root = s.rootPathForFolder(ctx, item.FolderID)
-			roots[item.FolderID] = root
-		}
-		if root != "" {
-			item.RelativePath = strings.TrimPrefix(strings.TrimPrefix(item.Path, root), "/")
-		}
+		item.RelativePath = roots.relative(path.Dir(item.Path), item.Path)
 		out = append(out, domain.MapMedia{Media: item, LibraryID: libraryID})
 	}
 	if err := s.enrichMapMediaTrajectory(ctx, out, folderID); err != nil {
 		return nil, err
 	}
 	return out, nil
-}
-
-// enrichMediaTrajectory applies trajectory start/end flags and names to a batch
-// of media rows. A marker is keyed by the (media_id, folder_id) pair the user
-// set it in — that folder is the trajectory's owning context and need not be the
-// media's own folder. When scopeFolderID is > 0, only markers bound to exactly
-// that folder are flagged (so a marker set while viewing a child folder is not
-// surfaced in a parent); otherwise the flag follows the media's own folder.
-func (s *Postgres) enrichMediaTrajectory(ctx context.Context, items []domain.Media, scopeFolderID int) error {
-	if len(items) == 0 {
-		return nil
-	}
-	const batchSize = 400
-	idToIdx := make(map[int]int, len(items))
-	for i, m := range items {
-		idToIdx[m.ID] = i
-	}
-	match := func(fid, mid int) bool {
-		if scopeFolderID > 0 {
-			return fid == scopeFolderID
-		}
-		idx, ok := idToIdx[mid]
-		return ok && items[idx].FolderID == fid
-	}
-	for start := 0; start < len(items); start += batchSize {
-		end := start + batchSize
-		if end > len(items) {
-			end = len(items)
-		}
-		ids := make([]any, end-start)
-		for i, m := range items[start:end] {
-			ids[i] = m.ID
-		}
-		placeholders := make([]string, len(ids))
-		for i := range ids {
-			placeholders[i] = "$" + strconv.Itoa(i+1)
-		}
-		in := strings.Join(placeholders, ", ")
-		rows, err := s.db.QueryContext(ctx, `SELECT folder_id, media_id, name FROM trajectory_starts WHERE media_id IN (`+in+`)`, ids...)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var fid, mid int
-			var name string
-			if err := rows.Scan(&fid, &mid, &name); err != nil {
-				rows.Close()
-				return err
-			}
-			if match(fid, mid) {
-				if idx, ok := idToIdx[mid]; ok {
-					items[idx].TrajectoryStart = true
-					items[idx].TrajectoryName = name
-				}
-			}
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		rows, err = s.db.QueryContext(ctx, `SELECT folder_id, media_id FROM trajectory_ends WHERE media_id IN (`+in+`)`, ids...)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var fid, mid int
-			if err := rows.Scan(&fid, &mid); err != nil {
-				rows.Close()
-				return err
-			}
-			if match(fid, mid) {
-				if idx, ok := idToIdx[mid]; ok {
-					items[idx].TrajectoryEnd = true
-				}
-			}
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // enrichEntriesTrajectory applies trajectory flags to the media rows inside an
@@ -2169,7 +2019,7 @@ func (s *Postgres) enrichEntriesTrajectory(ctx context.Context, out []domain.Ent
 	if len(medias) == 0 {
 		return nil
 	}
-	if err := s.enrichMediaTrajectory(ctx, medias, 0); err != nil {
+	if err := attachTrajectoryFlags(ctx, s.db, medias, 0); err != nil {
 		return err
 	}
 	mediaIdx := 0
@@ -2197,7 +2047,7 @@ func (s *Postgres) enrichMapMediaTrajectory(ctx context.Context, out []domain.Ma
 	for i, m := range out {
 		medias[i] = m.Media
 	}
-	if err := s.enrichMediaTrajectory(ctx, medias, scopeFolderID); err != nil {
+	if err := attachTrajectoryFlags(ctx, s.db, medias, scopeFolderID); err != nil {
 		return err
 	}
 	for i := range out {
@@ -2230,7 +2080,7 @@ func (s *Postgres) scopedMedia(ctx context.Context, rows *sql.Rows, scopeFolderI
 		item.Favorite = favorite
 		out = append(out, item)
 	}
-	_ = s.enrichMediaTrajectory(ctx, out, scopeFolderID)
+	_ = attachTrajectoryFlags(ctx, s.db, out, scopeFolderID)
 	return out, rows.Err()
 }
 
@@ -2376,8 +2226,8 @@ func (s *Postgres) SetMediaActionError(ctx context.Context, id int, action, mess
 	return nil
 }
 
-func (s *Postgres) PruneFolder(ctx context.Context, rootFolderID int, keepFolders, keepMedia map[int]bool) (domain.ThumbnailCleanupRefs, error) {
-	none, removed := domain.ThumbnailCleanupRefs{}, domain.ThumbnailCleanupRefs{}
+func (s *Postgres) PruneFolder(ctx context.Context, rootFolderID int, keepFolders, keepMedia, skipFolders map[int]bool) (domain.ThumbnailRefs, error) {
+	none, removed := domain.ThumbnailRefs{}, domain.ThumbnailRefs{}
 	var exists int
 	if err := s.db.QueryRowContext(ctx, `SELECT id FROM media_folders WHERE id = $1`, rootFolderID).Scan(&exists); err != nil {
 		return none, translateErr(err)
@@ -2385,36 +2235,38 @@ func (s *Postgres) PruneFolder(ctx context.Context, rootFolderID int, keepFolder
 	subtree := `WITH RECURSIVE sub(id) AS (
 		SELECT $1::bigint
 		UNION ALL
-		SELECT f.id FROM media_folders f JOIN sub ON f.parent_id = sub.id)`
+		SELECT f.id FROM media_folders f JOIN sub ON f.parent_id = sub.id
+		WHERE f.id NOT IN (SELECT unnest($2::bigint[])))`
 	// Pass the keep-sets as single array parameters and unnest them instead of
 	// building an unbounded IN (...) list, so pruning a very large root never
 	// trips the server's bound-variable limit.
 	mediaKeep := idSlice(keepMedia)
 	folderKeep := idSlice(keepFolders)
+	skip := idSlice(skipFolders)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return none, err
 	}
 	defer tx.Rollback()
 	goneMedia := `folder_id IN (SELECT id FROM sub)
-		AND id NOT IN (SELECT unnest($2::bigint[]))`
-	goneFolders := `id IN (SELECT id FROM sub) AND id <> $2
+		AND id NOT IN (SELECT unnest($3::bigint[]))`
+	goneFolders := `id IN (SELECT id FROM sub) AND id <> $1
 		AND id NOT IN (SELECT unnest($3::bigint[]))
 		AND id NOT IN (SELECT DISTINCT folder_id FROM media)`
 	if removed.Media, err = deleteThumbnailRows(ctx, tx, subtree+` DELETE FROM thumbnails
 		WHERE media_id IN (SELECT id FROM media WHERE `+goneMedia+`)
-		RETURNING media_id, thumbnail_index`, rootFolderID, mediaKeep); err != nil {
+		RETURNING media_id, thumbnail_index`, rootFolderID, skip, mediaKeep); err != nil {
 		return none, err
 	}
-	if _, err := tx.ExecContext(ctx, subtree+` DELETE FROM media WHERE `+goneMedia, rootFolderID, mediaKeep); err != nil {
+	if _, err := tx.ExecContext(ctx, subtree+` DELETE FROM media WHERE `+goneMedia, rootFolderID, skip, mediaKeep); err != nil {
 		return none, err
 	}
 	if removed.Folders, err = deleteFolderCoverRows(ctx, tx, subtree+` DELETE FROM folder_thumbnail_files
 		WHERE folder_id IN (SELECT id FROM media_folders WHERE `+goneFolders+`)
-		RETURNING folder_id`, rootFolderID, rootFolderID, folderKeep); err != nil {
+		RETURNING folder_id`, rootFolderID, skip, folderKeep); err != nil {
 		return none, err
 	}
-	if _, err := tx.ExecContext(ctx, subtree+` DELETE FROM media_folders WHERE `+goneFolders, rootFolderID, rootFolderID, folderKeep); err != nil {
+	if _, err := tx.ExecContext(ctx, subtree+` DELETE FROM media_folders WHERE `+goneFolders, rootFolderID, skip, folderKeep); err != nil {
 		return none, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -2423,13 +2275,13 @@ func (s *Postgres) PruneFolder(ctx context.Context, rootFolderID int, keepFolder
 	return removed, nil
 }
 
-func (s *Postgres) DeleteLibrary(ctx context.Context, id int) (domain.ThumbnailCleanupRefs, error) {
+func (s *Postgres) DeleteLibrary(ctx context.Context, id int) (domain.ThumbnailRefs, error) {
 	var exists int
 	if err := s.db.QueryRowContext(ctx, `SELECT id FROM libraries WHERE id = $1`, id).Scan(&exists); err != nil {
-		return domain.ThumbnailCleanupRefs{}, translateErr(err)
+		return domain.ThumbnailRefs{}, translateErr(err)
 	}
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM libraries WHERE id = $1`, id); err != nil {
-		return domain.ThumbnailCleanupRefs{}, err
+		return domain.ThumbnailRefs{}, err
 	}
 	return s.deleteUncovered(ctx)
 }
@@ -2437,8 +2289,8 @@ func (s *Postgres) DeleteLibrary(ctx context.Context, id int) (domain.ThumbnailC
 // deleteUncovered removes media and folders no library root covers any more,
 // after a library or one of its roots was removed. Rows still beneath a root
 // of another library are kept. It returns the thumbnails that went with them.
-func (s *Postgres) deleteUncovered(ctx context.Context) (domain.ThumbnailCleanupRefs, error) {
-	none, removed := domain.ThumbnailCleanupRefs{}, domain.ThumbnailCleanupRefs{}
+func (s *Postgres) deleteUncovered(ctx context.Context) (domain.ThumbnailRefs, error) {
+	none, removed := domain.ThumbnailRefs{}, domain.ThumbnailRefs{}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return none, err
@@ -2515,32 +2367,32 @@ func (s *Postgres) CreateLibrary(ctx context.Context, library domain.Library) (d
 	return library, nil
 }
 
-func (s *Postgres) UpdateLibrary(ctx context.Context, library domain.Library) (domain.ThumbnailCleanupRefs, error) {
+func (s *Postgres) UpdateLibrary(ctx context.Context, library domain.Library) (domain.ThumbnailRefs, error) {
 	name := strings.TrimSpace(library.Name)
 	if name == "" {
-		return domain.ThumbnailCleanupRefs{}, ErrConflict
+		return domain.ThumbnailRefs{}, ErrConflict
 	}
 	if _, err := s.loadLibrary(ctx, library.ID); err != nil {
-		return domain.ThumbnailCleanupRefs{}, err
+		return domain.ThumbnailRefs{}, err
 	}
 	if s.libraryNameExists(ctx, name, library.ID) {
-		return domain.ThumbnailCleanupRefs{}, ErrConflict
+		return domain.ThumbnailRefs{}, ErrConflict
 	}
 	roots, err := s.ensureRoots(ctx, library.Roots)
 	if err != nil {
-		return domain.ThumbnailCleanupRefs{}, err
+		return domain.ThumbnailRefs{}, err
 	}
 	if _, err := s.db.ExecContext(ctx, `UPDATE libraries SET name = $1, watch = $2 WHERE id = $3`,
 		name, library.Watch, library.ID); err != nil {
-		return domain.ThumbnailCleanupRefs{}, err
+		return domain.ThumbnailRefs{}, err
 	}
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM library_roots WHERE library_id = $1`, library.ID); err != nil {
-		return domain.ThumbnailCleanupRefs{}, err
+		return domain.ThumbnailRefs{}, err
 	}
 	for _, root := range roots {
 		if _, err := s.db.ExecContext(ctx, `INSERT INTO library_roots(library_id, folder_id) VALUES($1,$2) ON CONFLICT DO NOTHING`,
 			library.ID, root.ID); err != nil {
-			return domain.ThumbnailCleanupRefs{}, err
+			return domain.ThumbnailRefs{}, err
 		}
 	}
 	// A removed root takes its index with it unless another library covers it.
@@ -3116,24 +2968,12 @@ func (s *Postgres) relativePath(ctx context.Context, folderID int, mediaPath str
 	return ""
 }
 
-// attachRelativePaths fills in the computed relative path for each media item,
-// memoizing the nearest root lookup per folder.
-func (s *Postgres) attachRelativePaths(ctx context.Context, items []domain.Media) {
-	roots := map[int]string{}
-	for index := range items {
-		root, ok := roots[items[index].FolderID]
-		if !ok {
-			root = s.rootPathForFolder(ctx, items[index].FolderID)
-			roots[items[index].FolderID] = root
-		}
-		if root != "" {
-			items[index].RelativePath = strings.TrimPrefix(strings.TrimPrefix(items[index].Path, root), "/")
-		}
-	}
-}
-
 func (s *Postgres) FavoriteFolders(ctx context.Context, userID, viewID int) ([]domain.MediaFolder, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT mf.id, mf.parent_id, mf.path FROM favorite_folders ff JOIN media_folders mf ON mf.id = ff.folder_id WHERE ff.favorite_view_id = ?`, viewID)
+	roots, err := loadLibraryRootPaths(ctx, s.db)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT mf.id, mf.parent_id, mf.path FROM favorite_folders ff JOIN media_folders mf ON mf.id = ff.folder_id WHERE ff.favorite_view_id = $1`, viewID)
 	if err != nil {
 		return nil, err
 	}
@@ -3149,7 +2989,7 @@ func (s *Postgres) FavoriteFolders(ctx context.Context, userID, viewID int) ([]d
 			f.ParentID = int(parentID.Int64)
 		}
 		f.Name = path.Base(f.Path)
-		f.RelativePath = s.relativePath(ctx, 0, f.Path)
+		f.RelativePath = roots.relative(f.Path, f.Path)
 		out = append(out, f)
 	}
 	return out, rows.Err()
