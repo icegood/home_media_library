@@ -1370,6 +1370,18 @@ test("admin can compact the database from the database section", async () => {
   }
 });
 
+test("admin can start the thumbnail cleanup from the thumbnails section and sees it among the jobs", async () => {
+  mockApi.me.mockResolvedValue({id:0, login:"admin", role:"admin"});
+  render(<MemoryRouter initialEntries={["/admin?section=thumbnails"]}><App/></MemoryRouter>);
+  fireEvent.click(await screen.findByRole("button", {name:"Clean up thumbnails now"}));
+  await waitFor(() => expect(mockApi.cleanupOrphanThumbnails).toHaveBeenCalledTimes(1));
+  expect(await screen.findByText("Thumbnail cleanup started in the background. Track it in the Jobs section.")).toBeInTheDocument();
+  mockApi.jobs.mockResolvedValue([{id:"orphans-1", category:"orphan-thumbnail-cleanup", status:"running", cancelable:true, processed:1, total:2, libraryName:"All libraries"}]);
+  fireEvent.click(screen.getByRole("button", {name:"Jobs"}));
+  expect(await screen.findByText("Thumbnail cleanup")).toHaveClass("job-category-badge");
+  expect(screen.queryByRole("button", {name:"Clean up thumbnails now"})).not.toBeInTheDocument();
+});
+
 test("vacuum job appears under its category without controls and without a root path label", async () => {
   mockApi.me.mockResolvedValue({id:0, login:"admin", role:"admin"});
   mockApi.jobs.mockResolvedValue([{id:"vacuum-1", category:"vacuum", status:"running", cancelable:false, processed:1, total:1, libraryName:"Database maintenance"}]);
@@ -4595,7 +4607,7 @@ test("map place search sorts geocode results and flies to the pick", async () =>
   await waitFor(() => expect(listbox).not.toBeInTheDocument());
 });
 
-test("clicking the empty map does nothing; a point set by coordinates has a popup that can move it", async () => {
+test("clicking the empty map drops a pin whose popup can set a new coordinate", async () => {
   const L = (await import("leaflet")).default;
   (L.Browser as Record<string, unknown>).svg = true;
   mockApi.me.mockResolvedValue({id:1, login:"alice", role:"regular"});
@@ -4613,9 +4625,7 @@ test("clicking the empty map does nothing; a point set by coordinates has a popu
   fireEvent.mouseDown(container, {clientX:400, clientY:300});
   fireEvent.mouseUp(container, {clientX:400, clientY:300});
   fireEvent.click(container, {clientX:400, clientY:300});
-  expect(document.querySelector(".leaflet-marker-icon")).toBeNull();
-  fireEvent.change(screen.getByLabelText("Set point by coordinates"), {target:{value:"50.45,30.52"}});
-  fireEvent.click(screen.getByRole("button", {name:"Set point"}));
+  await waitFor(() => expect(document.querySelector(".picked-point-marker")).not.toBeNull(), {timeout:3000});
   await waitFor(() => expect(document.querySelectorAll(".leaflet-marker-icon").length).toBeGreaterThan(0), {timeout:3000});
   const markers = [...document.querySelectorAll(".leaflet-marker-icon")] as HTMLElement[];
   fireEvent.click(markers[markers.length - 1]);
@@ -4670,6 +4680,7 @@ test("clicking a map marker only opens its media; its coordinates are copied fro
   fireEvent.click(document.querySelector(".cluster-marker")!);
   expect(await screen.findByRole("link", {name:"Open a.jpg in folder"})).toBeInTheDocument();
   expect(document.querySelector(".leaflet-popup")).toBeNull();
+  expect(document.querySelector(".picked-point-marker")).toBeNull();
   fireEvent.contextMenu(document.querySelector(".cluster-marker")!, {clientX:40, clientY:30});
   await screen.findByRole("menuitem", {name:"Copy coordinates"});
   expect(Array.from(document.querySelectorAll(".map-point-menu [role=menuitem]")).map(entry => entry.textContent)).toEqual(["Street View from here", "Copy coordinates"]);

@@ -724,7 +724,7 @@ function AdminPanel() {
       {section === "database" ? <DatabaseMaintenanceSection/>
         : section === "hidden" ? <HiddenFoldersSection/>
         : section === "network" || section === "map" || section === "mail" || section === "thumbnails" || section === "jobs"
-          ? <AdminSettings section={section}/>
+          ? <><AdminSettings section={section}/>{section === "thumbnails" && <ThumbnailCleanupAction/>}</>
           : <LibraryManagement activeSection={section}/>}
     </section>
   </div></main>;
@@ -780,6 +780,34 @@ function DatabaseVacuumAction() {
     </div>
     <div className="settings-stop-buttons">
       <button type="button" className="secondary" disabled={busy} onClick={() => void run()}>{busy ? "Compacting…" : "Compact database now"}</button>
+    </div>
+  </div>;
+}
+
+function ThumbnailCleanupAction() {
+  const [busy, setBusy] = useState(false);
+  const [started, setStarted] = useState(false);
+  const [error, setError] = useState("");
+  async function run() {
+    setBusy(true); setStarted(false); setError("");
+    try {
+      await api.cleanupOrphanThumbnails();
+      setStarted(true);
+    } catch (cause) {
+      setError((cause as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <div className="settings-top-actions">
+    <div>
+      <strong>Thumbnail cleanup</strong>
+      <small>Deletes leftover thumbnail files of media and folders that are no longer in the library. Thumbnails in use are kept.</small>
+      {started && <p className="success">Thumbnail cleanup started in the background. Track it in the Jobs section.</p>}
+      <ErrorPopup message={error} onClose={() => setError("")}/>
+    </div>
+    <div className="settings-stop-buttons">
+      <button type="button" className="secondary" disabled={busy} onClick={() => void run()}>Clean up thumbnails now</button>
     </div>
   </div>;
 }
@@ -1475,6 +1503,7 @@ function categoryLabel(category:string) {
   if (category === "thumbnail-create") return "Thumbnail create";
   if (category === "scan") return "Scan";
   if (category === "vacuum") return "Vacuum";
+  if (category === "orphan-thumbnail-cleanup") return "Thumbnail cleanup";
   if (category === "metadata-renew") return "Metadata";
   return category;
 }
@@ -7612,6 +7641,7 @@ function MapItems({items,keepView,focused,returnFocus,returnZoom,pickedGPS,selec
   const map = useMap();
   const [zoom, setZoom] = useState(map.getZoom());
   useMapEvents({
+    click: event => { if (!selectMode) onPick(formatGPS(event.latlng.lat, event.latlng.lng)); },
     zoomend: event => setZoom(event.target.getZoom())
   });
   const drawnTrajectories = useMemo(
