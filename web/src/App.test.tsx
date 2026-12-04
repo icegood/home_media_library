@@ -4643,17 +4643,18 @@ test("right-clicking the map offers Street View at that point and on a marker at
   render(<MemoryRouter initialEntries={["/map?library=1&folder=20"]}><App/></MemoryRouter>);
   await waitFor(() => expect(document.querySelector(".leaflet-marker-icon")).not.toBeNull(), {timeout:3000});
   const container = document.querySelector(".leaflet-container")!;
-  expect(screen.queryByRole("menuitem", {name:"Street View from here"})).not.toBeInTheDocument();
+  expect(screen.queryByRole("menuitem", {name:"Open in Google Maps Street View"})).not.toBeInTheDocument();
   fireEvent.contextMenu(container, {clientX:40, clientY:30});
-  const link = await screen.findByRole("menuitem", {name:"Street View from here"});
+  const link = await screen.findByRole("menuitem", {name:"Open in Google Maps Street View"});
   expect(link.getAttribute("href")).toMatch(/^https:\/\/www\.google\.com\/maps\/@\?api=1&map_action=pano&viewpoint=-?[\d.]+%2C-?[\d.]+$/);
   expect(link).toHaveAttribute("target", "_blank");
   fireEvent.keyDown(document, {key:"Escape"});
-  await waitFor(() => expect(screen.queryByRole("menuitem", {name:"Street View from here"})).not.toBeInTheDocument());
+  await waitFor(() => expect(screen.queryByRole("menuitem", {name:"Open in Google Maps Street View"})).not.toBeInTheDocument());
   fireEvent.contextMenu(document.querySelector(".leaflet-marker-icon")!, {clientX:45, clientY:35});
-  expect(await screen.findByRole("menuitem", {name:"Street View from here"})).toHaveAttribute("href", "https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=50.450000%2C30.520000");
+  expect(await screen.findByRole("menuitem", {name:"Open in Google Maps Street View"})).toHaveAttribute("href", "https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=50.450000%2C30.520000");
+  expect(screen.getByRole("menuitem", {name:"Open in OpenStreetMap"})).toHaveAttribute("href", "https://www.openstreetmap.org/?mlat=50.450000&mlon=30.520000#map=18/50.450000/30.520000");
   fireEvent.mouseDown(document.body);
-  await waitFor(() => expect(screen.queryByRole("menuitem", {name:"Street View from here"})).not.toBeInTheDocument());
+  await waitFor(() => expect(screen.queryByRole("menuitem", {name:"Open in Google Maps Street View"})).not.toBeInTheDocument());
 });
 
 test("clicking a map marker only opens its media; its coordinates are copied from the right-click menu", async () => {
@@ -4680,7 +4681,7 @@ test("clicking a map marker only opens its media; its coordinates are copied fro
   expect(document.querySelector(".picked-point-marker")).toBeNull();
   fireEvent.contextMenu(document.querySelector(".cluster-marker")!, {clientX:40, clientY:30});
   await screen.findByRole("menuitem", {name:"Copy coordinates"});
-  expect(Array.from(document.querySelectorAll(".map-point-menu [role=menuitem]")).map(entry => entry.textContent)).toEqual(["Street View from here", "Copy coordinates"]);
+  expect(Array.from(document.querySelectorAll(".map-point-menu [role=menuitem]")).map(entry => entry.textContent)).toEqual(["Copy coordinates", "Open in OpenStreetMap", "Open in Google Maps Street View"]);
   fireEvent.click(screen.getByRole("menuitem", {name:"Copy coordinates"}));
   await waitFor(() => expect(writeText).toHaveBeenCalledWith("10,20"));
   expect(await screen.findByText("Copied.")).toBeInTheDocument();

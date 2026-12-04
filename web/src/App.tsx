@@ -6988,6 +6988,12 @@ export function streetViewUrl(lat:number, lng:number) {
   return `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${encodeURIComponent(`${lat.toFixed(6)},${lng.toFixed(6)}`)}`;
 }
 
+// OpenStreetMap centred on the point, with a marker on it.
+export function openStreetMapUrl(lat:number, lng:number) {
+  const [latitude, longitude] = [lat.toFixed(6), lng.toFixed(6)];
+  return `https://www.openstreetmap.org/?mlat=${latitude}&mlon=${longitude}#map=18/${latitude}/${longitude}`;
+}
+
 // Right-click (long press on touch) menu of a point on the map.
 function MapPointMenu({menu,disabled,myPosition,onWalkFrom,onOpen,onClose}:{myPosition:MyPosition|null; onWalkFrom?:(gps:string)=>void; menu:MapPointMenuState|null; disabled:boolean; onOpen:(menu:MapPointMenuState)=>void; onClose:()=>void}) {
   const ref = useRef<HTMLDivElement|null>(null);
@@ -7036,8 +7042,9 @@ function MapPointMenu({menu,disabled,myPosition,onWalkFrom,onOpen,onClose}:{myPo
   }, [menu]);
   if (!menu) return null;
   return createPortal(<div className="item-submenu portal-fixed map-point-menu" role="menu" ref={ref} style={position ?? {top:0, left:0, visibility:"hidden"}}>
-    <a role="menuitem" href={streetViewUrl(menu.lat, menu.lng)} target="_blank" rel="noopener noreferrer" title="Opens the Google Street View panorama nearest to this point in a new tab" onClick={onClose}>Street View from here</a>
     <button type="button" role="menuitem" title={menu.gps} onClick={() => void copyCoordinates(menu.gps)}>{copied ? "Copied." : "Copy coordinates"}</button>
+    <a role="menuitem" href={openStreetMapUrl(menu.lat, menu.lng)} target="_blank" rel="noopener noreferrer" title="Opens this point on openstreetmap.org in a new tab" onClick={onClose}>Open in OpenStreetMap</a>
+    <a role="menuitem" href={streetViewUrl(menu.lat, menu.lng)} target="_blank" rel="noopener noreferrer" title="Opens the Google Street View panorama nearest to this point in a new tab" onClick={onClose}>Open in Google Maps Street View</a>
     {onWalkFrom && <button type="button" role="menuitem" onClick={() => { onWalkFrom(formatGPS(menu.lat, menu.lng)); onClose(); }}>Walk from here</button>}
     {myPosition && <small className="map-point-distance"><span>From you</span> <span className="walk-distance">{distanceFromYou(myPosition, [menu.lat, menu.lng])}</span></small>}
     <ErrorPopup message={copyError} onClose={() => setCopyError("")}/>
