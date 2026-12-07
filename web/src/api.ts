@@ -226,6 +226,13 @@ export const api = {
     const blob = await response.blob();
     return URL.createObjectURL(blob);
   },
+  // The original as a File for the Web Share API (viewer "Share" in browsers).
+  async mediaFile(id:ID, name:string, mimeType:string) {
+    const response = await fetch(authUrl(`/media/${id}/content`), {credentials:"same-origin"});
+    if (!response.ok) throw new Error(`${response.status} ${response.statusText || "HTTP error"} from ${base}/media/${id}/content`);
+    const blob = await response.blob();
+    return new File([blob], name, {type: mimeType || blob.type});
+  },
   async downloadArchive(ids:ID[], folders:ID[] = []) {
     const response = await fetch(`${base}/archive`, {
       method:"POST",

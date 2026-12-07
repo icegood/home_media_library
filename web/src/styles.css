@@ -353,6 +353,9 @@ button.danger { color: var(--danger); border-color: var(--danger-surface-border)
 .item-submenu button:disabled { opacity: .55; }
 /* Above the map's own panes and controls. */
 .map-point-menu { z-index: 4000; }
+.map-point-hint { display: block; max-width: 260px; padding: 0 12px 6px; color: var(--text-muted); font-size: .74rem; line-height: 1.3; white-space: normal; }
+.map-point-menu .map-point-hint a { display: inline; padding: 0; border: 0; color: var(--primary); font-weight: 400; white-space: nowrap; text-decoration: underline; }
+.map-point-menu .map-point-hint a:hover { background: none; color: var(--primary); }
 .map-point-distance { display: block; padding: 6px 12px 4px; margin-top: 2px; border-top: 1px solid var(--border); }
 .map-point-menu a { display: block; border: 1px solid transparent; border-radius: 6px; color: var(--text); font-weight: 600; line-height: 1.3; white-space: nowrap; }
 .map-point-menu a, .map-point-menu button { padding: 8px 12px; }
@@ -403,6 +406,11 @@ button.danger { color: var(--danger); border-color: var(--danger-surface-border)
 /* ===== Modal ===== */
 .modal-backdrop { position: fixed; inset: 0; z-index: 3000; display: grid; place-items: center; padding: 24px; background: var(--modal-bg); pointer-events: auto; }
 .modal-backdrop .card { pointer-events: auto; }
+/* min-width: 0 lets a long unbroken name wrap instead of widening the card past
+   the screen (which pushed its buttons off it on phones). */
+.modal-backdrop > .modal, .modal-backdrop > * > .modal { min-width: 0; }
+.panel-title > :first-child { min-width: 0; overflow-wrap: anywhere; }
+.panel-title > button { flex-shrink: 0; }
 .modal { width: min(760px, 100%); max-height: calc(100vh - 48px); overflow: auto; }
 .user-settings-modal { width: min(620px, 100%); }
 .settings-tab-panel { display: grid; gap: 16px; }
@@ -704,9 +712,10 @@ button.danger { color: var(--danger); border-color: var(--danger-surface-border)
 .viewer-stage.info-open .viewer-media { justify-self: start; width: calc(100% - min(390px, calc(100% - 58px))); }
 .viewer-stage.info-open .viewer-media:fullscreen { justify-self: stretch; width: 100%; }
 .viewer-media > .favorite-button { top: calc(18px + var(--ml-safe-top, 0px)); left: 18px; right: auto; width: 46px; height: 46px; font-size: 28px; }
-.viewer-media > .viewer-download, .viewer-media > .viewer-fullscreen { position: absolute; z-index: 6; top: calc(76px + var(--ml-safe-top, 0px)); left: 18px; width: 46px; height: 46px; display: grid; place-items: center; padding: 0; border: 1px solid var(--overlay-border); border-radius: 999px; background: var(--overlay-bg); color: var(--overlay-text); font-size: 22px; line-height: 1; text-decoration: none; box-shadow: var(--shadow-md); }
+.viewer-media > .viewer-download, .viewer-media > .viewer-share, .viewer-media > .viewer-fullscreen { position: absolute; z-index: 6; top: calc(76px + var(--ml-safe-top, 0px)); left: 18px; width: 46px; height: 46px; display: grid; place-items: center; padding: 0; border: 1px solid var(--overlay-border); border-radius: 999px; background: var(--overlay-bg); color: var(--overlay-text); font-size: 22px; line-height: 1; text-decoration: none; box-shadow: var(--shadow-md); }
 .viewer-media > .viewer-fullscreen { top: calc(134px + var(--ml-safe-top, 0px)); }
-.viewer-media > .viewer-download:hover, .viewer-media > .viewer-fullscreen:hover { background: var(--handle-hover); color: white; }
+.viewer-media > .viewer-share:disabled { opacity: .6; cursor: progress; }
+.viewer-media > .viewer-download:hover, .viewer-media > .viewer-share:hover:not(:disabled), .viewer-media > .viewer-fullscreen:hover { background: var(--handle-hover); color: white; }
 .viewer-media > img { display: block; max-width: 100%; max-height: calc(100vh - 86px); object-fit: contain; background: var(--surface); transition: transform .12s ease; transform-origin: center; user-select: none; touch-action: none; }
 /* Letterboxed square thumbnail stretched to the stage while the full image loads. */
 .viewer-media > img.placeholder-image { width: min(100%, calc(100vh - 86px)); aspect-ratio: 1; }
@@ -715,7 +724,7 @@ button.danger { color: var(--danger); border-color: var(--danger-surface-border)
 .viewer-media > .viewer-document { display: block; width: 100%; height: calc(100vh - 130px); border: 0; background: var(--surface); }
 
 /* ===== Zoom controls ===== */
-/* Second control column beside favorite/download/fullscreen: kept out of the
+/* Second control column beside favorite/share/fullscreen: kept out of the
    first column so it never runs into the vertically centered previous arrow. */
 .zoom-controls { position: absolute; z-index: 12; top: calc(18px + var(--ml-safe-top, 0px)); left: 76px; display: flex; flex-direction: column; gap: 8px; padding: 6px; border: 1px solid var(--overlay-border); border-radius: 999px; background: var(--overlay-bg); box-shadow: 0 12px 30px #0008; }
 .zoom-controls button { width: 38px; height: 38px; padding: 0; display: grid; place-items: center; border-radius: 999px; border: 1px solid var(--overlay-btn-border); background: var(--overlay-btn-bg); color: white; font-weight: 900; }
@@ -723,6 +732,14 @@ button.danger { color: var(--danger); border-color: var(--danger-surface-border)
 .zoom-controls-separator { width: 26px; height: 1px; align-self: center; background: var(--overlay-btn-border); }
 .zoom-controls button:hover:not(:disabled) { background: var(--handle-hover); }
 .zoom-controls button:disabled { opacity: .45; cursor: default; }
+/* Portrait phones: one column on the left — favorite, share, full screen, then
+   the zoom/rotate pill under them — so the picture keeps its width. */
+@media (orientation: portrait) and (max-width: 700px) {
+  .zoom-controls { top: calc(192px + var(--ml-safe-top, 0px)); left: 15px; gap: 6px; }
+  .zoom-controls button { width: 36px; height: 36px; }
+  /* The column reaches past mid-height, so the paging arrows sit lower. */
+  .viewer-arrow { top: auto; bottom: calc(150px + var(--ml-safe-bottom, 0px)); transform: none; }
+}
 
 /* ===== Fullscreen video/image ===== */
 /* `:fullscreen` covers the browser DOM API; `.ml-fullscreen` is the native
@@ -742,8 +759,8 @@ button.danger { color: var(--danger); border-color: var(--danger-surface-border)
 /* Fullscreen video sized by the player (see fitTurned): the stack is placed at its computed box, the clip fills it, and the controls sit at the bottom over the picture. */
 .viewer-media .video-box.video-fitted { justify-content: flex-end; }
 .viewer-media .video-box.video-fitted .video-stack video { width: 100%; height: 100%; max-width: none; max-height: none; object-fit: contain; }
-.viewer-media:fullscreen.ml-controls-hidden .favorite-button, .viewer-media:fullscreen.ml-controls-hidden .viewer-download, .viewer-media:fullscreen.ml-controls-hidden .zoom-controls, .viewer-media:fullscreen.ml-controls-hidden .video-badge-wrap, .viewer-media:fullscreen.ml-controls-hidden .viewer-arrow, .viewer-media:fullscreen.ml-controls-hidden .timeline-preview, .viewer-media:fullscreen.ml-controls-hidden .video-controls, .viewer-media:fullscreen.ml-controls-hidden .viewer-fullscreen,
-  .viewer-media.ml-fullscreen.ml-controls-hidden .favorite-button, .viewer-media.ml-fullscreen.ml-controls-hidden .viewer-download, .viewer-media.ml-fullscreen.ml-controls-hidden .zoom-controls, .viewer-media.ml-fullscreen.ml-controls-hidden .video-badge-wrap, .viewer-media.ml-fullscreen.ml-controls-hidden .viewer-arrow, .viewer-media.ml-fullscreen.ml-controls-hidden .timeline-preview, .viewer-media.ml-fullscreen.ml-controls-hidden .video-controls, .viewer-media.ml-fullscreen.ml-controls-hidden .viewer-fullscreen { display: none; }
+.viewer-media:fullscreen.ml-controls-hidden .favorite-button, .viewer-media:fullscreen.ml-controls-hidden .viewer-download, .viewer-media:fullscreen.ml-controls-hidden .viewer-share, .viewer-media:fullscreen.ml-controls-hidden .zoom-controls, .viewer-media:fullscreen.ml-controls-hidden .video-badge-wrap, .viewer-media:fullscreen.ml-controls-hidden .viewer-arrow, .viewer-media:fullscreen.ml-controls-hidden .timeline-preview, .viewer-media:fullscreen.ml-controls-hidden .video-controls, .viewer-media:fullscreen.ml-controls-hidden .viewer-fullscreen,
+  .viewer-media.ml-fullscreen.ml-controls-hidden .favorite-button, .viewer-media.ml-fullscreen.ml-controls-hidden .viewer-download, .viewer-media.ml-fullscreen.ml-controls-hidden .viewer-share, .viewer-media.ml-fullscreen.ml-controls-hidden .zoom-controls, .viewer-media.ml-fullscreen.ml-controls-hidden .video-badge-wrap, .viewer-media.ml-fullscreen.ml-controls-hidden .viewer-arrow, .viewer-media.ml-fullscreen.ml-controls-hidden .timeline-preview, .viewer-media.ml-fullscreen.ml-controls-hidden .video-controls, .viewer-media.ml-fullscreen.ml-controls-hidden .viewer-fullscreen { display: none; }
 /* Exiting fullscreen: Android system back (popstate) or Esc in the browser;
    the "f" key still toggles. */
 body:has(.viewer-media:fullscreen) .info-handle, body:has(.viewer-media.ml-fullscreen) .info-handle { display: none; }

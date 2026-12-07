@@ -45,6 +45,9 @@ declare global {
       // WebView's auth cookie and opens it in an external viewer (the Android
       // system WebView has no built-in PDF renderer).
       openDocument?(url:string): void;
+      // Downloads the original with the WebView's auth cookie and opens the
+      // system share sheet for it (app 0.1.19+).
+      shareMedia?(url:string, name:string, mimeType:string): void;
     };
   }
   interface WindowEventMap {
@@ -4784,6 +4787,42 @@ function unlockOrientation() {
   }
 }
 
+// Viewer "Share": the Android app hands the original to the system share sheet
+// (its WebView can neither download a link nor use the Web Share API); a
+// browser that can share files does so; anywhere else it stays a download link.
+function ShareButton({item}:{item:Media}) {
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const href = api.contentUrl(item.id, true);
+  const nativeShare = Boolean(window.MLSafeInsets?.shareMedia);
+  const webShare = typeof navigator.share === "function" && typeof navigator.canShare === "function";
+  if (!nativeShare && !webShare) return <a className="viewer-download" href={href} aria-label="Download">⬇</a>;
+  async function share() {
+    setError("");
+    if (window.MLSafeInsets?.shareMedia) {
+      window.MLSafeInsets.shareMedia(new URL(href, window.location.href).toString(), item.name, item.mimeType || "");
+      return;
+    }
+    setBusy(true);
+    try {
+      const file = await api.mediaFile(item.id, item.name, item.mimeType || "");
+      if (!navigator.canShare({files:[file]})) { window.location.assign(href); return; }
+      await navigator.share({files:[file], title:item.name});
+    } catch (cause) {
+      // Closing the share sheet is not an error.
+      if ((cause as Error).name !== "AbortError") setError(`Share failed: ${(cause as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <>
+    <button type="button" className="viewer-share" aria-label="Share" title="Share" disabled={busy} onClick={() => void share()}>
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/></svg>
+    </button>
+    <ErrorPopup message={error} onClose={() => setError("")}/>
+  </>;
+}
+
 function Viewer({item,favoriteViewId,mapContext,infoOpen,previous,next,onGo,onToggleInfo,onUpdated}:{item:Media; favoriteViewId?:ID; mapContext?:string; infoOpen:boolean; previous:Media|null; next:Media|null; onGo:(media:Media|null)=>void; onToggleInfo:()=>void; onUpdated?:(updated:Media)=>void}) {
   const supported = supportedVideoCodecs();
   const navigate = useNavigate();
@@ -5289,7 +5328,7 @@ function Viewer({item,favoriteViewId,mapContext,infoOpen,previous,next,onGo,onTo
         toggleControls();
       }}>
       <FavoriteButton key={`favorite-${item.id}`} item={item} viewId={favoriteViewId}/>
-      <a className="viewer-download" href={api.contentUrl(item.id, true)} aria-label="Download">⬇</a>
+      <ShareButton key={`share-${item.id}`} item={item}/>
       {(item.kind === "image" || item.kind === "video") && <button type="button" className="viewer-fullscreen" aria-label={isFullscreen || nativeFullscreen ? "Exit full screen" : "Full screen"} onClick={() => void toggleFullscreen()}>{isFullscreen || nativeFullscreen ? "⤡" : "⛶"}</button>}
       <button type="button" className="viewer-arrow viewer-arrow-left" aria-label="Previous media" disabled={!previous} onClick={() => onGo(previous)}>{"<"}</button>
       {item.kind === "video" ? <VideoPlayer key={`video-${item.id}`} item={item} supported={supported} isFullscreen={isFullscreen || nativeFullscreen} onToggleFullscreen={toggleFullscreen} imageZoom={imageZoom} imageRotation={imageRotation} imageFlip={imageFlip} imagePan={imagePan} drag={drag} adjust={adjust} ready={adjustReady} onPointerDown={startImagePan} onPointerMove={moveImagePan} onPointerUp={stopImagePan} onPointerCancel={stopImagePan}/> :
@@ -6994,6 +7033,9 @@ export function openStreetMapUrl(lat:number, lng:number) {
   return `https://www.openstreetmap.org/?mlat=${latitude}&mlon=${longitude}#map=18/${latitude}/${longitude}`;
 }
 
+// Google's tracker entry for Street View staying black on a browser's first visit.
+export const STREET_VIEW_ISSUE_URL = "https://issuetracker.google.com/issues/593548110";
+
 // Right-click (long press on touch) menu of a point on the map.
 function MapPointMenu({menu,disabled,myPosition,onWalkFrom,onOpen,onClose}:{myPosition:MyPosition|null; onWalkFrom?:(gps:string)=>void; menu:MapPointMenuState|null; disabled:boolean; onOpen:(menu:MapPointMenuState)=>void; onClose:()=>void}) {
   const ref = useRef<HTMLDivElement|null>(null);
@@ -7045,6 +7087,7 @@ function MapPointMenu({menu,disabled,myPosition,onWalkFrom,onOpen,onClose}:{myPo
     <button type="button" role="menuitem" title={menu.gps} onClick={() => void copyCoordinates(menu.gps)}>{copied ? "Copied." : "Copy coordinates"}</button>
     <a role="menuitem" href={openStreetMapUrl(menu.lat, menu.lng)} target="_blank" rel="noopener noreferrer" title="Opens this point on openstreetmap.org in a new tab" onClick={onClose}>Open in OpenStreetMap</a>
     <a role="menuitem" href={streetViewUrl(menu.lat, menu.lng)} target="_blank" rel="noopener noreferrer" title="Opens the Google Street View panorama nearest to this point in a new tab" onClick={onClose}>Open in Google Maps Street View</a>
+    <small className="map-point-hint">If it opens black the first time, reload that tab. <a href={STREET_VIEW_ISSUE_URL} target="_blank" rel="noopener noreferrer" onClick={onClose}>Google Maps issue</a></small>
     {onWalkFrom && <button type="button" role="menuitem" onClick={() => { onWalkFrom(formatGPS(menu.lat, menu.lng)); onClose(); }}>Walk from here</button>}
     {myPosition && <small className="map-point-distance"><span>From you</span> <span className="walk-distance">{distanceFromYou(myPosition, [menu.lat, menu.lng])}</span></small>}
     <ErrorPopup message={copyError} onClose={() => setCopyError("")}/>

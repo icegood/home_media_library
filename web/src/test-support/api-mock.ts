@@ -508,6 +508,7 @@ function createMockApi() {
     originalVideoProblem: vi.fn(async (_id:number) => ""),
     downloadArchive: vi.fn(async () => {}),
     documentContent: vi.fn(async (_id:number) => "blob:mock-document"),
+    mediaFile: vi.fn(async (_id:number, name:string, mimeType:string) => new File(["x"], name, {type:mimeType})),
     // --- admin settings -------------------------------------------------------
     settings: vi.fn(async () => ({...state.adminSettings})),
     updateSettings: vi.fn(async (settings:AdminSettings) => {

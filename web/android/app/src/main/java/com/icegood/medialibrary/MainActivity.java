@@ -234,6 +234,64 @@ public class MainActivity extends BridgeActivity {
                     }
                 }).start();
             }
+            // Viewer "Share": downloads the original with the WebView's auth
+            // cookie into the app cache (shared/, emptied before each share) and
+            // opens the system share sheet. The WebView has no download handler
+            // and no Web Share API, so a plain download link does nothing.
+            @JavascriptInterface
+            public void shareMedia(final String url, final String name, final String mimeType) {
+                new Thread(() -> {
+                    try {
+                        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+                        String cookies = CookieManager.getInstance().getCookie(url);
+                        if (cookies != null) {
+                            conn.setRequestProperty("Cookie", cookies);
+                        }
+                        conn.connect();
+                        if (conn.getResponseCode() != 200) {
+                            android.util.Log.e("MLShare",
+                                "download failed: HTTP " + conn.getResponseCode() + " for " + url);
+                            return;
+                        }
+                        File dir = new File(getCacheDir(), "shared");
+                        File[] old = dir.listFiles();
+                        if (old != null) {
+                            for (File f : old) {
+                                f.delete();
+                            }
+                        }
+                        dir.mkdirs();
+                        String safe = name == null ? "" : name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_").trim();
+                        if (safe.isEmpty()) {
+                            safe = "media";
+                        }
+                        File out = new File(dir, safe);
+                        try (InputStream in = conn.getInputStream();
+                             FileOutputStream fos = new FileOutputStream(out)) {
+                            byte[] buf = new byte[65536];
+                            int n;
+                            while ((n = in.read(buf)) != -1) {
+                                fos.write(buf, 0, n);
+                            }
+                        }
+                        Uri uri = FileProvider.getUriForFile(
+                            MainActivity.this,
+                            getApplicationContext().getPackageName() + ".fileprovider",
+                            out);
+                        String type = mimeType != null && !mimeType.isEmpty() ? mimeType
+                            : (conn.getContentType() != null ? conn.getContentType() : "application/octet-stream");
+                        Intent send = new Intent(Intent.ACTION_SEND);
+                        send.setType(type);
+                        send.putExtra(Intent.EXTRA_STREAM, uri);
+                        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        Intent chooser = Intent.createChooser(send, null);
+                        chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        runOnUiThread(() -> startActivity(chooser));
+                    } catch (Exception e) {
+                        android.util.Log.e("MLShare", "shareMedia failed", e);
+                    }
+                }).start();
+            }
         }, "MLSafeInsets");
 
         // The remembered-server list is shared between every origin the WebView

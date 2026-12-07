@@ -2831,13 +2831,57 @@ test("media viewer fetches an item that is not in folder entries", async () => {
   expect(await screen.findByRole("img", {name:"one.jpg"})).toBeInTheDocument();
 });
 
-test("media viewer offers a download link for the current item", async () => {
+test("media viewer offers a download link for the current item where sharing is unavailable", async () => {
   mockApi.me.mockResolvedValue({id:0, login:"admin", role:"admin"});
   mockApi.folderEntries.mockResolvedValue({entries:[{id:100, name:"one.jpg", relativePath:"Trips/Day1/one.jpg", type:"media", media:{id:100, folderId:20, relativePath:"Trips/Day1/one.jpg", name:"one.jpg", kind:"image", mimeType:"image/jpeg", size:10, metadata:{}, gps:"", takenAt:""}}], chain:[{id:20, parentId:-1, relativePath:"Photos", name:"Photos"}]});
   mockApi.contentUrl.mockReturnValue("/api/v1/media/100/content?download=1");
   render(<MemoryRouter initialEntries={["/library/1/view/20?item=100"]}><App/></MemoryRouter>);
   await waitFor(() => expect(screen.getByRole("img", {name:"one.jpg"})).toBeInTheDocument());
   expect(screen.getByRole("link", {name:"Download"})).toHaveAttribute("href", "/api/v1/media/100/content?download=1");
+});
+
+function shareFolder() {
+  mockApi.me.mockResolvedValue({id:0, login:"admin", role:"admin"});
+  mockApi.folderEntries.mockResolvedValue({entries:[{id:100, name:"one.jpg", relativePath:"Trips/Day1/one.jpg", type:"media", media:{id:100, folderId:20, relativePath:"Trips/Day1/one.jpg", name:"one.jpg", kind:"image", mimeType:"image/jpeg", size:10, metadata:{}, gps:"", takenAt:""}}], chain:[{id:20, parentId:-1, relativePath:"Photos", name:"Photos"}]});
+  mockApi.contentUrl.mockReturnValue("/api/v1/media/100/content?download=1");
+}
+
+test("in the Android app the viewer's Share button hands the original to the native share sheet", async () => {
+  const shareMedia = vi.fn();
+  (window as unknown as {MLSafeInsets:unknown}).MLSafeInsets = {
+    getTop: () => 0, getBottom: () => 0, getLeft: () => 0, getRight: () => 0,
+    setDarkSystemIcons: () => void 0, setImmersive: () => void 0, shareMedia,
+  };
+  try {
+    shareFolder();
+    render(<MemoryRouter initialEntries={["/library/1/view/20?item=100"]}><App/></MemoryRouter>);
+    await waitFor(() => expect(screen.getByRole("img", {name:"one.jpg"})).toBeInTheDocument());
+    expect(screen.queryByRole("link", {name:"Download"})).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", {name:"Share"}));
+    expect(shareMedia).toHaveBeenCalledWith(expect.stringMatching(/^https?:\/\/[^/]+\/api\/v1\/media\/100\/content\?download=1$/), "one.jpg", "image/jpeg");
+  } finally {
+    delete (window as unknown as {MLSafeInsets?:unknown}).MLSafeInsets;
+  }
+});
+
+test("in a browser that shares files the viewer's Share button shares the original file", async () => {
+  const nav = navigator as unknown as {share?:unknown; canShare?:unknown};
+  const share = vi.fn(async () => undefined);
+  nav.share = share;
+  nav.canShare = () => true;
+  try {
+    shareFolder();
+    render(<MemoryRouter initialEntries={["/library/1/view/20?item=100"]}><App/></MemoryRouter>);
+    await waitFor(() => expect(screen.getByRole("img", {name:"one.jpg"})).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", {name:"Share"}));
+    await waitFor(() => expect(share).toHaveBeenCalledTimes(1));
+    expect(mockApi.mediaFile).toHaveBeenCalledWith(100, "one.jpg", "image/jpeg");
+    const [{files}] = share.mock.calls[0] as unknown as [{files:File[]}];
+    expect(files[0].name).toBe("one.jpg");
+  } finally {
+    delete nav.share;
+    delete nav.canShare;
+  }
 });
 
 test("the info panel's map link next to the GPS field uses the 📍 pictogram, only for an item with GPS", async () => {
@@ -4652,6 +4696,8 @@ test("right-clicking the map offers Street View at that point and on a marker at
   await waitFor(() => expect(screen.queryByRole("menuitem", {name:"Open in Google Maps Street View"})).not.toBeInTheDocument());
   fireEvent.contextMenu(document.querySelector(".leaflet-marker-icon")!, {clientX:45, clientY:35});
   expect(await screen.findByRole("menuitem", {name:"Open in Google Maps Street View"})).toHaveAttribute("href", "https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=50.450000%2C30.520000");
+  expect(screen.getByText(/^If it opens black the first time, reload that tab\./)).toHaveClass("map-point-hint");
+  expect(screen.getByRole("link", {name:"Google Maps issue"})).toHaveAttribute("href", "https://issuetracker.google.com/issues/593548110");
   expect(screen.getByRole("menuitem", {name:"Open in OpenStreetMap"})).toHaveAttribute("href", "https://www.openstreetmap.org/?mlat=50.450000&mlon=30.520000#map=18/50.450000/30.520000");
   fireEvent.mouseDown(document.body);
   await waitFor(() => expect(screen.queryByRole("menuitem", {name:"Open in Google Maps Street View"})).not.toBeInTheDocument());
