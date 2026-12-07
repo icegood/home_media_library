@@ -404,7 +404,7 @@ button.danger { color: var(--danger); border-color: var(--danger-surface-border)
 .empty-state { min-height: 240px; display: grid; place-content: center; justify-items: center; gap: 14px; color: var(--text-muted); padding: 22px; border: 1px dashed var(--border-strong); border-radius: 18px; background: linear-gradient(180deg, var(--surface) 0%, var(--surface-raised) 100%); }
 
 /* ===== Modal ===== */
-.modal-backdrop { position: fixed; inset: 0; z-index: 3000; display: grid; place-items: center; padding: 24px; background: var(--modal-bg); pointer-events: auto; }
+.modal-backdrop { position: fixed; inset: 0; z-index: 3000; display: grid; place-items: center; padding: calc(24px + var(--ml-safe-top, 0px)) calc(24px + var(--ml-safe-right, 0px)) calc(24px + var(--ml-safe-bottom, 0px)) calc(24px + var(--ml-safe-left, 0px)); background: var(--modal-bg); pointer-events: auto; }
 .modal-backdrop .card { pointer-events: auto; }
 /* min-width: 0 lets a long unbroken name wrap instead of widening the card past
    the screen (which pushed its buttons off it on phones). */
@@ -689,15 +689,21 @@ button.danger { color: var(--danger); border-color: var(--danger-surface-border)
 .trajectory-panel h3 { margin: 0; font-size: 16px; }
 
 /* ===== Favorite picker ===== */
-.favorite-picker { max-width: 520px; }
-.favorite-picker-list { display: grid; gap: 6px; margin-top: 14px; max-height: 320px; overflow: auto; }
+/* Favorite picker: header and "new view" form stay put, only the list of views
+   scrolls, so the dialog itself never needs scrolling. */
+.modal.favorite-picker { max-width: 520px; display: flex; flex-direction: column; gap: 12px; padding: 18px; overflow: hidden; max-height: calc(100dvh - 48px - var(--ml-safe-top, 0px) - var(--ml-safe-bottom, 0px)); }
+.favorite-picker .panel-title { align-items: center; }
+.favorite-picker .panel-title h2 { font-size: 1.1rem; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.favorite-picker-list { flex: 1 1 auto; min-height: 0; display: grid; align-content: start; gap: 6px; overflow: auto; overscroll-behavior: contain; }
+.favorite-picker > .muted { margin: 0; }
 .favorite-picker-item { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 10px; padding: 9px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-raised); cursor: pointer; }
 .favorite-picker-item:hover { border-color: var(--border-strong); }
 .favorite-picker-item input { width: 18px; height: 18px; accent-color: var(--fav-active-bg); }
 .favorite-picker-main { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .favorite-picker-main span { display: inline-block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .favorite-picker-main small { color: var(--text-muted); margin-left: 8px; font-size: .9rem; }
-.favorite-picker-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 12px; margin-top: 14px; }
+.favorite-picker-form { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 10px; padding-top: 12px; border-top: 1px solid var(--border); }
+.favorite-picker-form input { min-width: 0; }
 .favorite-picker-form label { margin: 0; }
 
 /* ===== List view ===== */
@@ -1032,9 +1038,6 @@ form.map-trajectory-toggle { margin: 0; }
   .inline-user-form { grid-template-columns: 1fr; }
   .map-timeline-panel { width: min(320px, 82vw); }
 }
-@media (max-width: 640px) {
-  .favorite-picker-form { grid-template-columns: 1fr; }
-}
 @media (max-width: 600px) {
   .shell .browser-bar { left: 10px; right: 10px; }
   header { padding: var(--ml-safe-top, 0px) 14px 0; gap: 10px 14px; }
@@ -1096,3 +1099,12 @@ form.map-trajectory-toggle { margin: 0; }
 .error-popup-close { flex-shrink: 0; min-width: 0; padding: 0 6px; height: 24px; line-height: 1; border: 0; background: transparent; color: var(--text-muted); font-size: 18px; cursor: pointer; box-shadow: none; }
 .error-popup-close:hover { color: var(--text); background: var(--surface-hover); }
 @keyframes error-popup-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+
+/* Phones: the favorite picker is a bottom sheet (thumb-reachable, above the
+   navigation bar and, in the app, the keyboard), with larger rows to tap. */
+@media (max-width: 600px) {
+  .modal-backdrop:has(> .favorite-picker) { place-items: end stretch; padding: calc(12px + var(--ml-safe-top, 0px)) var(--ml-safe-right, 0px) 0 var(--ml-safe-left, 0px); }
+  .modal.favorite-picker { width: 100%; max-width: none; max-height: calc(85dvh - var(--ml-safe-top, 0px)); border-radius: 18px 18px 0 0; border-bottom: 0; padding: 16px 16px calc(16px + var(--ml-safe-bottom, 0px)); }
+  .favorite-picker-item { padding: 12px; }
+  .favorite-picker-item input { width: 22px; height: 22px; }
+}
