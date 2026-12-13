@@ -6062,12 +6062,16 @@ function VideoPlayer({item,supported,isFullscreen,onToggleFullscreen,imageZoom,i
   }, [isFullscreen]);
   const fittedClip = isFullscreen && screenBox && clipSize ? fitTurned(clipSize.width, clipSize.height, imageRotation ?? 0, screenBox.width, screenBox.height) : null;
   const [thumbs, setThumbs] = useState<VideoThumbnail[]>([]);
-  const [hover, setHover] = useState<VideoThumbnail|null>(null);
+  // Hovering the time bar: the nearest stored frame and the time pointed at.
+  const [hover, setHover] = useState<{thumb:VideoThumbnail; seconds:number}|null>(null);
   const [hoverLeft, setHoverLeft] = useState(0);
   const [playing, setPlaying] = useState(true);
   const [stopped, setStopped] = useState(false);
   const [current, setCurrent] = useState(0);
   const [duration, setDuration] = useState(metadataDuration);
+  // The viewer may first show the item from a folder list without metadata and
+  // fill it in once the full record arrives: take the length then too.
+  useEffect(() => { if (metadataDuration > 0) setDuration(metadataDuration); }, [metadataDuration]);
   const [offsets, setOffsets] = useState<[number,number]>([0,0]);
   const [active, setActive] = useState(0);
   const [pending, setPending] = useState<number|null>(null);
@@ -6288,7 +6292,7 @@ function VideoPlayer({item,supported,isFullscreen,onToggleFullscreen,imageZoom,i
     const second = duration > 0 ? ratio * duration : thumbs[Math.min(thumbs.length - 1, Math.floor(ratio * thumbs.length))].timeSeconds;
     const closest = thumbs.reduce((best, candidate) =>
       Math.abs(candidate.timeSeconds - second) < Math.abs(best.timeSeconds - second) ? candidate : best, thumbs[0]);
-    setHover(closest);
+    setHover({thumb:closest, seconds:second});
     setHoverLeft(ratio * 100);
   }
   function renderVideo(slot:number) {
@@ -6345,7 +6349,7 @@ function VideoPlayer({item,supported,isFullscreen,onToggleFullscreen,imageZoom,i
         <input aria-label="Seek video" type="range" min="0" max={duration || 0} step="0.1" value={Math.min(current, duration || current)}
           onChange={event => seek(Number(event.target.value))}/>
         {hover && <div className="timeline-preview" style={{left:`${hoverLeft}%`}}>
-          <img src={api.thumbnailUrl(item.id, hover.index)} alt=""/><small>{formatTime(hover.timeSeconds)}</small>
+          <img src={api.thumbnailUrl(item.id, hover.thumb.index)} alt=""/><small>{formatTime(hover.seconds)}</small>
         </div>}
       </div>
       <span className="video-time-total">{duration ? formatTime(duration) : "0:00"}</span>

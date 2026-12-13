@@ -5339,3 +5339,37 @@ test("only markers near the view are kept: the view is padded by its own size ea
   const unsized = {getSize: () => ({x:0, y:0}), getBounds: () => L.latLngBounds([10, 20], [12, 24])} as unknown as L.Map;
   expect(paddedMapBox(unsized)).toBeNull();
 });
+
+test("hovering a video's time bar labels the preview with the time pointed at, not the nearest frame's", async () => {
+  mockApi.me.mockResolvedValue({id:0, login:"admin", role:"admin"});
+  mockApi.folderEntries.mockResolvedValue({entries:[
+    {id:100, name:"clip.mp4", relativePath:"clip.mp4", type:"media", media:{id:100, folderId:20, relativePath:"clip.mp4", name:"clip.mp4", kind:"video", mimeType:"video/mp4", size:20, metadata:{ffprobe:{format:{duration:"20"}, streams:[{codec_type:"video", codec_name:"h264"}]}}, gps:"", takenAt:""}}
+  ], chain: []});
+  mockApi.videoThumbnails.mockResolvedValue([{index:0, timeSeconds:2, url:"/api/v1/media/100/thumbnail?index=0"}]);
+  render(<MemoryRouter initialEntries={["/library/1/view/20?item=100"]}><App/></MemoryRouter>);
+  const bar = (await screen.findByLabelText("Seek video")).closest(".timeline") as HTMLElement;
+  await waitFor(() => expect(mockApi.videoThumbnails).toHaveBeenCalledWith(100));
+  bar.getBoundingClientRect = () => ({left:0, width:200, top:0, height:10, right:200, bottom:10, x:0, y:0, toJSON:() => ({})}) as DOMRect;
+  await waitFor(() => {
+    fireEvent.mouseMove(bar, {clientX:150});
+    expect(document.querySelector(".timeline-preview small")?.textContent).toBe("0:15");
+  });
+  expect(document.querySelector(".timeline-preview img")).toHaveAttribute("src", expect.stringContaining("100"));
+});
+
+test("a video's total time comes from the full record when the folder list had no metadata", async () => {
+  mockApi.me.mockResolvedValue({id:0, login:"admin", role:"admin"});
+  const light = {id:100, folderId:20, relativePath:"clip.mp4", name:"clip.mp4", kind:"video", mimeType:"video/mp4", size:20, metadata:{}, gps:"", takenAt:""};
+  mockApi.folderEntries.mockResolvedValue({entries:[{id:100, name:"clip.mp4", relativePath:"clip.mp4", type:"media", media:light}], chain: []});
+  mockApi.media.mockResolvedValue({...light, metadata:{ffprobe:{format:{duration:"21.423422"}, streams:[{codec_type:"video", codec_name:"h264"}]}}});
+  // A selection opened from the map: its cached rows are lean map rows.
+  sessionStorage.setItem("100", JSON.stringify([light]));
+  try {
+    render(<MemoryRouter initialEntries={["/library/1/view/20?item=100&list=100"]}><App/></MemoryRouter>);
+    await screen.findByLabelText("Seek video");
+    await waitFor(() => expect(mockApi.media).toHaveBeenCalledWith(100));
+    await waitFor(() => expect(document.querySelector(".video-time-total")?.textContent).toBe("0:21"));
+  } finally {
+    sessionStorage.removeItem("100");
+  }
+});
