@@ -2,7 +2,8 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } 
 import { MemoryRouter, useNavigate } from "react-router-dom";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { readFileSync } from "node:fs";
-import { servedBundleChanged, App, clearAdjustCacheForTests, fuzzyKeyScore, ErrorPopup, loadMapView, saveMapView, firstGeotaggedItem, POPUP_TIMEOUT_MS, fitTurned, mapyTileUrl, parseFolderReference, placeCardMenu, resetFolderEntriesCache, resetTimelineMediaCacheForTests, setNativePlatformForTests, stopVideoDownload, TrajectoryNameDialog, TrajectoryPopup, useBufferedFolderEntries } from "./App";
+import L from "leaflet";
+import { servedBundleChanged, App, clearAdjustCacheForTests, clusterIcon, mediaPointIcon, paddedMapBox, fuzzyKeyScore, ErrorPopup, loadMapView, saveMapView, firstGeotaggedItem, POPUP_TIMEOUT_MS, fitTurned, mapyTileUrl, parseFolderReference, placeCardMenu, resetFolderEntriesCache, resetTimelineMediaCacheForTests, setNativePlatformForTests, stopVideoDownload, TrajectoryNameDialog, TrajectoryPopup, useBufferedFolderEntries } from "./App";
 import { mockApi, resetMockApi } from "./test-support/api-mock";
 
 // Parses a top-level CSS rule block for the given selector and returns its
@@ -5322,4 +5323,19 @@ test("ancestor crumbs of a subfolder map hand over the child folder", async () =
   render(<MemoryRouter initialEntries={["/map?library=1&folder=21"]}><App/></MemoryRouter>);
   const link = await screen.findByRole("link", {name:"Photos"});
   expect(link).toHaveAttribute("href", "/map?library=1&folder=20&from=21");
+});
+
+test("map marker icons are reused, so re-rendering a map does not rebuild its markers", () => {
+  expect(clusterIcon(7)).toBe(clusterIcon(7));
+  expect(clusterIcon(7)).not.toBe(clusterIcon(8));
+  expect(mediaPointIcon("start")).toBe(mediaPointIcon("start"));
+  expect(mediaPointIcon()).toBe(mediaPointIcon("none"));
+  expect(mediaPointIcon("end")).not.toBe(mediaPointIcon("none"));
+});
+
+test("only markers near the view are kept: the view is padded by its own size each way", () => {
+  const sized = {getSize: () => ({x:800, y:600}), getBounds: () => L.latLngBounds([10, 20], [12, 24])} as unknown as L.Map;
+  expect(paddedMapBox(sized)).toEqual({south:8, north:14, west:16, east:28});
+  const unsized = {getSize: () => ({x:0, y:0}), getBounds: () => L.latLngBounds([10, 20], [12, 24])} as unknown as L.Map;
+  expect(paddedMapBox(unsized)).toBeNull();
 });

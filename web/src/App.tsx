@@ -7750,39 +7750,87 @@ function MapItems({items,keepView,focused,returnFocus,returnZoom,pickedGPS,selec
     }
   }, [flyTo, map]);
   const clusters = useMemo(() => clusterMedia(markerItems, zoom, map.getMaxZoom()), [markerItems, zoom, map]);
-  const visibleClusters = useProgressiveReveal(clusters, 200);
+  // Only markers near the view are in the page (the view padded by its own
+  // size each way, refreshed when a pan or zoom ends): thousands of off-screen
+  // markers made every zoom animation crawl.
+  const [viewBox, setViewBox] = useState(() => paddedMapBox(map));
+  useMapEvents({moveend: () => setViewBox(paddedMapBox(map))});
+  const inView = useMemo(() => viewBox ? clusters.filter(cluster => cluster.lat >= viewBox.south && cluster.lat <= viewBox.north && cluster.lng >= viewBox.west && cluster.lng <= viewBox.east) : clusters, [clusters, viewBox]);
+  // Markers already on the map come first and stay at once; only new ones
+  // are revealed progressively.
+  const mountedKeys = useRef(new Set<string>());
+  const ordered = useMemo(() => {
+    const kept:typeof inView = [];
+    const fresh:typeof inView = [];
+    for (const cluster of inView) (mountedKeys.current.has(cluster.id) ? kept : fresh).push(cluster);
+    return {list:[...kept, ...fresh], kept:kept.length};
+  }, [inView]);
+  const visibleClusters = useProgressiveReveal(ordered.list, 200, ordered.kept);
+  useEffect(() => { mountedKeys.current = new Set(visibleClusters.map(cluster => cluster.id)); }, [visibleClusters]);
   useEffect(() => {
-    onRenderProgress(visibleClusters.length < clusters.length);
-  }, [visibleClusters.length, clusters.length, onRenderProgress]);
+    onRenderProgress(visibleClusters.length < ordered.list.length);
+  }, [visibleClusters.length, ordered.list.length, onRenderProgress]);
+  const actions = useRef({selectMode, onSelectCluster, onPointMenu});
+  actions.current = {selectMode, onSelectCluster, onPointMenu};
+  const openCluster = useCallback((items:MapMedia[]) => { if (!actions.current.selectMode) actions.current.onSelectCluster(items); }, []);
+  const openPointMenu = useCallback((event:L.LeafletMouseEvent, gps:string) => { if (!actions.current.selectMode) actions.current.onPointMenu(pointMenuAt(event, gps)); }, []);
   const drawn = selectedTrajectories
     .map((segmentIndex, drawIndex) => ({segment: segments[segmentIndex], index: segmentIndex, key: drawIndex}))
     .filter((entry): entry is {segment:TrajectorySegment; index:number; key:number} => entry.segment !== undefined);
   return <>
-    {drawn.map(({segment, index, key}) => {
-      const color = TRAJECTORY_COLORS[index % TRAJECTORY_COLORS.length];
-      return <Fragment key={key}>
-        {segment.points.length >= 2 && <Polyline positions={segment.points} pathOptions={{color, weight: 3, opacity: 0.85}}/>}
-        {showTrajectoryNumbers && segment.points.length >= 2 && Array.from({length: segment.points.length - 1}, (_, edgeIndex) => {
-        const a = segment.points[edgeIndex];
-        const b = segment.points[edgeIndex + 1];
-        const mid: [number, number] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-        return <Marker key={`${key}-e${edgeIndex}`} position={mid} icon={trajectoryNumberIcon(trajectoryStepLabel(edgeIndex + 1, segment.times[edgeIndex + 1], trajectorySpansDays(segment.times)), color)} interactive={false} keyboard={false}/>;
-      })}
-        {segment.points.length >= 2 && trajectoryArrows(segment.points, zoom, showTrajectoryNumbers).map(arrow =>
-          <Marker key={`${key}-a${arrow.edge}`} position={arrow.position} icon={trajectoryArrowIcon(arrow.angle, color)} interactive={false} keyboard={false}/>)}
-      </Fragment>;
-    })}
+    {drawn.map(({segment, index, key}) => <TrajectoryLayer key={key} segment={segment} drawKey={key} color={TRAJECTORY_COLORS[index % TRAJECTORY_COLORS.length]} zoom={zoom} showNumbers={showTrajectoryNumbers}/>)}
     {visibleClusters.map(cluster => {
       const item = cluster.items[0];
       const icon = cluster.items.length === 1
         ? mediaPointIcon(trajectoryIds.has(item.id) ? (item.trajectoryStart ? "start" : item.trajectoryEnd ? "end" : "none") : "none")
         : clusterIcon(cluster.items.length);
-      return <Marker key={cluster.id} position={[cluster.lat, cluster.lng]} icon={icon} eventHandlers={{click: () => { if (selectMode) return; onSelectCluster(cluster.items); }, contextmenu: event => { if (!selectMode) onPointMenu(pointMenuAt(event, item.gps)); }}}/>;
+      return <ClusterMarker key={cluster.id} lat={cluster.lat} lng={cluster.lng} icon={icon} items={cluster.items} gps={item.gps} onOpen={openCluster} onMenu={openPointMenu}/>;
     })}
     {/* The click handler keeps a click on the pin from reaching the map and nudging it. */}
     {pickedGPS && parseGPS(pickedGPS) && <Marker position={parseGPS(pickedGPS)!} icon={pickedPointIcon()} eventHandlers={{click: () => undefined, contextmenu: event => { if (!selectMode) onPointMenu(pointMenuAt(event, pickedGPS)); }}}/>}
   </>;
 }
+
+// The view padded by its own size each way, or null while the map has no size
+// yet (then every marker is kept).
+export function paddedMapBox(map:L.Map) {
+  const size = map.getSize();
+  if (!size.x || !size.y) return null;
+  const bounds = map.getBounds();
+  if (!bounds.isValid()) return null;
+  const padded = bounds.pad(1);
+  return {south:padded.getSouth(), north:padded.getNorth(), west:padded.getWest(), east:padded.getEast()};
+}
+
+// One media/cluster marker. Memoized with a cached icon and stable handlers,
+// so re-rendering the map (zoom, reveal steps) leaves its DOM alone.
+const ClusterMarker = memo(function ClusterMarker({lat, lng, icon, items, gps, onOpen, onMenu}:{lat:number; lng:number; icon:L.DivIcon; items:MapMedia[]; gps:string; onOpen:(items:MapMedia[])=>void; onMenu:(event:L.LeafletMouseEvent, gps:string)=>void}) {
+  const position = useMemo<[number, number]>(() => [lat, lng], [lat, lng]);
+  const eventHandlers = useMemo(() => ({click: () => onOpen(items), contextmenu: (event:L.LeafletMouseEvent) => onMenu(event, gps)}), [items, gps, onOpen, onMenu]);
+  return <Marker position={position} icon={icon} eventHandlers={eventHandlers}/>;
+});
+
+// A drawn trajectory: line, travel-order numbers and direction arrows. Only
+// redrawn when the trajectory, its colour, the zoom or the numbers toggle change.
+const TrajectoryLayer = memo(function TrajectoryLayer({segment, drawKey, color, zoom, showNumbers}:{segment:TrajectorySegment; drawKey:number; color:string; zoom:number; showNumbers:boolean}) {
+  const pathOptions = useMemo(() => ({color, weight: 3, opacity: 0.85}), [color]);
+  const numbers = useMemo(() => {
+    if (!showNumbers || segment.points.length < 2) return [];
+    const spansDays = trajectorySpansDays(segment.times);
+    return Array.from({length: segment.points.length - 1}, (_, edgeIndex) => {
+      const a = segment.points[edgeIndex];
+      const b = segment.points[edgeIndex + 1];
+      return {edge: edgeIndex, position: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] as [number, number], icon: trajectoryNumberIcon(trajectoryStepLabel(edgeIndex + 1, segment.times[edgeIndex + 1], spansDays), color)};
+    });
+  }, [segment, color, showNumbers]);
+  const arrows = useMemo(() => segment.points.length >= 2 ? trajectoryArrows(segment.points, zoom, showNumbers).map(arrow => ({...arrow, icon: trajectoryArrowIcon(arrow.angle, color)})) : [], [segment, zoom, showNumbers, color]);
+  if (segment.points.length < 2) return null;
+  return <>
+    <Polyline positions={segment.points} pathOptions={pathOptions}/>
+    {numbers.map(number => <Marker key={`${drawKey}-e${number.edge}`} position={number.position} icon={number.icon} interactive={false} keyboard={false}/>)}
+    {arrows.map(arrow => <Marker key={`${drawKey}-a${arrow.edge}`} position={arrow.position} icon={arrow.icon} interactive={false} keyboard={false}/>)}
+  </>;
+});
 
 const TRAJECTORY_COLORS = ["#f43f5e", "#3b82f6", "#22c55e", "#f59e0b", "#a855f7", "#14b8a6", "#ec4899", "#84cc16"];
 
@@ -8100,8 +8148,17 @@ function clusterCellSize(zoom:number) {
   return 5;
 }
 
-function clusterIcon(count:number) {
-  return L.divIcon({className:"cluster-marker", html:`<span>${count}</span>`, iconSize:[38,38], iconAnchor:[19,19]});
+// Icons are cached: a marker handed a new icon object rebuilds its DOM, and a
+// map re-renders its markers on every zoom and every progressive-reveal step.
+const MAP_ICON_CACHE = new Map<string, L.DivIcon>();
+function cachedIcon(key:string, make:()=>L.DivIcon) {
+  let icon = MAP_ICON_CACHE.get(key);
+  if (!icon) { icon = make(); MAP_ICON_CACHE.set(key, icon); }
+  return icon;
+}
+
+export function clusterIcon(count:number) {
+  return cachedIcon(`cluster:${count}`, () => L.divIcon({className:"cluster-marker", html:`<span>${count}</span>`, iconSize:[38,38], iconAnchor:[19,19]}));
 }
 
 function pickedPointIcon() {
@@ -8112,7 +8169,10 @@ function searchedPointIcon() {
   return L.divIcon({className:"searched-point-marker", html:"<span></span>", iconSize:[30,30], iconAnchor:[15,15]});
 }
 
-function mediaPointIcon(kind:"start"|"end"|"none" = "none") {
+export function mediaPointIcon(kind:"start"|"end"|"none" = "none") {
+  return cachedIcon(`point:${kind}`, () => makeMediaPointIcon(kind));
+}
+function makeMediaPointIcon(kind:"start"|"end"|"none") {
   if (kind === "start") return L.divIcon({className:"media-point-marker trajectory-start-marker", html:"<span>⛳</span>", iconSize:[30,34], iconAnchor:[15,32]});
   if (kind === "end") return L.divIcon({className:"media-point-marker trajectory-end-marker", html:"<span>🏁</span>", iconSize:[30,34], iconAnchor:[15,32]});
   return L.divIcon({className:"media-point-marker", html:"<span></span>", iconSize:[30,30], iconAnchor:[15,15]});
