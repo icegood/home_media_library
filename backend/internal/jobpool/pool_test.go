@@ -146,11 +146,13 @@ func TestPoolCancelDropsQueuedWork(t *testing.T) {
 	defer pool.Close()
 	var executed atomic.Int64
 	start := make(chan struct{})
+	started := make(chan struct{})
 	work := make([]Work, 5)
 	for i := range work {
 		i := i
 		work[i] = func(ctx context.Context) error {
 			if i == 0 {
+				close(started)
 				<-start
 				return nil
 			}
@@ -161,8 +163,9 @@ func TestPoolCancelDropsQueuedWork(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	pool.Submit("job", ctx, false, work)
-	// Give the first item time to start, then cancel the job.
-	time.Sleep(20 * time.Millisecond)
+	// Once the first item runs, cancel the job and let that item finish: the
+	// single worker must not go on to the queued items.
+	<-started
 	cancel()
 	close(start)
 	if err := pool.Wait(ctx, "job"); !errors.Is(err, context.Canceled) {

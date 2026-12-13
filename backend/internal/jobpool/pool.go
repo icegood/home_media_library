@@ -191,7 +191,9 @@ func (p *Pool) take() (*queue, context.Context, Work, bool) {
 			return nil, nil, nil, false
 		}
 		for _, q := range p.queues {
-			if q.paused || q.done || q.next >= len(q.items) {
+			// A cancelled job's queued work is dropped, not run: Wait reports
+			// context.Canceled even if it only looks after the workers moved on.
+			if q.paused || q.done || q.next >= len(q.items) || (q.ctx != nil && q.ctx.Err() != nil) {
 				continue
 			}
 			if p.running >= p.maxSize {
