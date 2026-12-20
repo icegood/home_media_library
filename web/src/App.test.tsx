@@ -3,7 +3,7 @@ import { MemoryRouter, useNavigate } from "react-router-dom";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import L from "leaflet";
-import { servedBundleChanged, App, clearAdjustCacheForTests, clusterIcon, mediaPointIcon, paddedMapBox, fuzzyKeyScore, ErrorPopup, loadMapView, saveMapView, firstGeotaggedItem, POPUP_TIMEOUT_MS, fitTurned, mapyTileUrl, parseFolderReference, placeCardMenu, resetFolderEntriesCache, resetTimelineMediaCacheForTests, setNativePlatformForTests, stopVideoDownload, TrajectoryNameDialog, TrajectoryPopup, useBufferedFolderEntries } from "./App";
+import { servedBundleChanged, App, clearAdjustCacheForTests, clusterIcon, mediaPointIcon, paddedMapBox, fuzzyKeyScore, ErrorPopup, loadMapView, nearestShown, zoomedZoneCenter, saveMapView, firstGeotaggedItem, POPUP_TIMEOUT_MS, fitTurned, mapyTileUrl, parseFolderReference, placeCardMenu, resetFolderEntriesCache, resetTimelineMediaCacheForTests, setNativePlatformForTests, stopVideoDownload, TrajectoryNameDialog, TrajectoryPopup, useBufferedFolderEntries } from "./App";
 import { mockApi, resetMockApi } from "./test-support/api-mock";
 
 // Parses a top-level CSS rule block for the given selector and returns its
@@ -1936,6 +1936,73 @@ test("timeline GPS filter narrows to geotagged or no-GPS items", async () => {
   pickOption(screen.getByRole("combobox", {name:"GPS"}), "Geotagged");
   await waitFor(() => expect(screen.queryByText("b.jpg")).not.toBeInTheDocument());
   expect(screen.getByText("a.jpg")).toBeInTheDocument();
+});
+
+test("changing a timeline filter keeps the focused item, or focuses the nearest previous one still shown", async () => {
+  mockApi.me.mockResolvedValue({id:0, login:"admin", role:"admin"});
+  const media = (id:number, gps:string, kind = "image") => ({id, folderId:20, relativePath:`${id}.jpg`, name:`${id}.jpg`, kind, mimeType:kind === "image" ? "image/jpeg" : "video/mp4", size:10, metadata:{}, gps, takenAt:`2023-03-0${id - 99}T03:03:03Z`});
+  mockApi.folderMedia.mockResolvedValue([media(100, "50,30"), media(101, "50,30", "video"), media(102, ""), media(103, "50,30"), media(104, "")]);
+  render(<MemoryRouter initialEntries={["/library/1/timeline/20"]}><App/></MemoryRouter>);
+  const card = (id:number) => document.querySelector(`[data-kb-id="m${id}"]`) as HTMLElement;
+  await waitFor(() => expect(card(102)).not.toBeNull());
+  fireEvent.click(screen.getByLabelText("Select 102.jpg"));
+  await waitFor(() => expect(card(102)).toHaveClass("kb-focus"));
+  // Still shown: it stays focused.
+  pickOption(screen.getByRole("combobox", {name:"GPS"}), "No GPS");
+  await waitFor(() => expect(card(103)).toBeNull());
+  expect(card(102)).toHaveClass("kb-focus");
+  // Filtered out: the previous shown item takes over, and keeps it afterwards.
+  pickOption(screen.getByRole("combobox", {name:"GPS"}), "Geotagged");
+  await waitFor(() => expect(card(101)).toHaveClass("kb-focus"));
+  pickOption(screen.getByRole("combobox", {name:"GPS"}), "All");
+  await waitFor(() => expect(card(102)).not.toBeNull());
+  expect(card(101)).toHaveClass("kb-focus");
+  // The kind filter does the same.
+  fireEvent.click(screen.getByRole("button", {name:"Media kinds"}));
+  fireEvent.click(within(await screen.findByRole("dialog", {name:"Media kinds"})).getByRole("checkbox", {name:"Videos"}));
+  await waitFor(() => expect(card(100)).toHaveClass("kb-focus"));
+});
+
+test("changing the kind filter of a folder keeps a focused item in view", async () => {
+  mockApi.me.mockResolvedValue({id:0, login:"admin", role:"admin"});
+  const entry = (id:number, kind:string) => ({id, name:`${id}`, relativePath:`${id}`, type:"media", media:{id, folderId:20, relativePath:`${id}`, name:`${id}`, kind, mimeType:kind === "image" ? "image/jpeg" : "video/mp4", size:10, metadata:{}, gps:"", takenAt:""}});
+  mockApi.folderEntries.mockResolvedValue({entries:[entry(201, "video"), entry(202, "image"), entry(203, "image")], chain:[]});
+  render(<MemoryRouter initialEntries={["/library/1/folder/20"]}><App/></MemoryRouter>);
+  const card = (id:number) => document.querySelector(`[data-kb-id="m${id}"]`) as HTMLElement;
+  await waitFor(() => expect(card(201)).not.toBeNull());
+  fireEvent.click(screen.getByLabelText("Select 201"));
+  await waitFor(() => expect(card(201)).toHaveClass("kb-focus"));
+  // Nothing before it is shown, so the first one after it is focused.
+  fireEvent.click(screen.getByRole("button", {name:"Media kinds"}));
+  fireEvent.click(within(await screen.findByRole("dialog", {name:"Media kinds"})).getByRole("checkbox", {name:"Videos"}));
+  await waitFor(() => expect(card(202)).toHaveClass("kb-focus"));
+  expect(card(201)).toBeNull();
+});
+
+test("nearestShown prefers the item, then the previous shown one, then the next", () => {
+  const all = ["a", "b", "c", "d"];
+  expect(nearestShown(all, new Set(all), ["c"])).toBe("c");
+  expect(nearestShown(all, new Set(["a", "d"]), ["c"])).toBe("a");
+  expect(nearestShown(all, new Set(["d"]), ["c"])).toBe("d");
+  expect(nearestShown(all, new Set(), ["c"])).toBeNull();
+  expect(nearestShown(all, new Set(all), ["gone", "b"])).toBe("b");
+  expect(nearestShown(all, new Set(all), [null, null])).toBeNull();
+});
+
+test("changing trajectories keeps a zoomed-in map zone, else moves to the nearest drawn point", async () => {
+  const L = (await import("leaflet")).default;
+  const map = L.map(document.createElement("div"), {zoomAnimation:false, fadeAnimation:false});
+  map.getSize = () => L.point(800, 600);
+  const first:[number,number][] = [[50, 30], [50.2, 30.2]];
+  const second:[number,number][] = [[51, 31], [52, 32]];
+  // Not zoomed in closer than the fit: fit the new trajectories.
+  map.setView([50.1, 30.1], 6);
+  expect(zoomedZoneCenter(map, first, second)).toBeNull();
+  map.setView([50, 30], 16);
+  expect(zoomedZoneCenter(map, first, [...first, ...second])?.equals(map.getCenter())).toBe(true);
+  expect(zoomedZoneCenter(map, first, second)?.equals([51, 31])).toBe(true);
+  expect(zoomedZoneCenter(map, [], second)).toBeNull();
+  map.remove();
 });
 
 test("timeline Documents filter shows only document items", async () => {

@@ -2716,7 +2716,10 @@ function Browser() {
   const [selected, setSelected] = useState<ID[]>([]);
   const [selectedFolders, setSelectedFolders] = useState<ID[]>([]);
   const mediaItems = entries.flatMap(entry => entry.type === "media" && entry.media ? [entry.media] : []);
-  const visibleEntries = kind === "all" ? entries : entries.filter(entry => entry.type === "media" && entry.media != null && kinds.includes(entry.media.kind as MediaKind));
+  const visibleEntries = useMemo(
+    () => kind === "all" ? entries : entries.filter(entry => entry.type === "media" && entry.media != null && kinds.includes(entry.media.kind as MediaKind)),
+    [entries, kind, kinds]
+  );
   const gridRef = useRef<HTMLDivElement|null>(null);
   const [favItem, setFavItem] = useState<Media|null>(null);
   const [favFolder, setFavFolder] = useState<{id:ID; name:string}|null>(null);
@@ -2735,6 +2738,7 @@ function Browser() {
       else setFavItem(entry.media ?? null);
     }
   });
+  const filterFocus = useFilterFocus(kb, gridRef, entries, visibleEntries, entryCardId);
   // A breadcrumb link back to an ancestor folder carries the folder it was
   // opened from in the navigation state: highlight it and scroll it into view
   // so the user sees where they came back from without scrolling themselves.
@@ -2787,7 +2791,7 @@ function Browser() {
     <span className="bar-sep"/>
     <BarSelect value={view} options={[{value:"tile", label:"Tile"}, {value:"list", label:"List"}]} onChange={v => setView(v as "tile"|"list")}/>
     <span className="bar-sep"/>
-    <KindFilter value={kinds} onChange={setKinds}/>
+    <KindFilter value={kinds} onChange={value => { filterFocus.capture(); setKinds(value); }}/>
     <span className="bar-sep"/>
     <ThumbSizeBar/>
     <span className="bar-sep"/>
@@ -2841,11 +2845,11 @@ function LibraryTimeline() {
       .catch(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [libraryId, currentFolderId]);
-  const filtered = useMemo(() => items.filter(item =>
+  const allSorted = useMemo(() => sortMedia(items, sort), [items, sort]);
+  const sorted = useMemo(() => allSorted.filter(item =>
     kinds.includes(item.kind as MediaKind) &&
     (gpsFilter === "all" ? true : gpsFilter === "nogps" ? item.gps === "" : item.gps !== "")
-  ), [items, kinds, gpsFilter]);
-  const sorted = useMemo(() => sortMedia(filtered, sort), [filtered, sort]);
+  ), [allSorted, kinds, gpsFilter]);
   // A whole-library timeline can mount tens of thousands of cards at once.
   // Render the date groups in batches so the first paint stays responsive and
   // scrolling never has to lay out every tile up front; offscreen groups are
@@ -2862,10 +2866,6 @@ function LibraryTimeline() {
   }, [viewerTarget, subfolderItems, sorted]);
   const [selected, setSelected] = useState<ID[]>([]);
   const gridRef = useRef<HTMLDivElement|null>(null);
-  const returnGroup = useMemo(() => groupIndexOf(groups, returnTarget), [groups, returnTarget]);
-  const live = useLiveGroups(groups, returnGroup, gridRef, thumbSize);
-  const onToggleSelected = useMemo(() => toggleSelected(setSelected), []);
-  const cardNav = useMemo<ItemNav>(() => ({root: currentFolderId != null ? String(currentFolderId) : "all", kind, ...(gpsFilter !== "all" ? {gps:gpsFilter} : {}), ...(favParam ? {fav:favParam} : {})}), [currentFolderId, kind, gpsFilter, favParam]);
   const [favItem, setFavItem] = useState<Media|null>(null);
   const kb = useGridKeyboard({
     enabled: favItem == null && !loading,
@@ -2873,6 +2873,13 @@ function LibraryTimeline() {
     onToggle: id => { if (id.startsWith("m")) toggleSelected(setSelected)(Number(id.slice(1))); },
     onFavorite: id => { if (id.startsWith("m")) { const found = items.find(m => `m${m.id}` === id); if (found) setFavItem(found); } }
   });
+  const filterFocus = useFilterFocus(kb, gridRef, allSorted, sorted, mediaCardId);
+  const returnGroup = useMemo(() => groupIndexOf(groups, returnTarget), [groups, returnTarget]);
+  // After a filter change the kept item's date group is the one drawn first.
+  const anchorGroup = useMemo(() => filterFocus.target == null ? returnGroup : groupIndexOf(groups, Number(filterFocus.target.slice(1))), [groups, filterFocus.target, returnGroup]);
+  const live = useLiveGroups(groups, anchorGroup, gridRef, thumbSize);
+  const onToggleSelected = useMemo(() => toggleSelected(setSelected), []);
+  const cardNav = useMemo<ItemNav>(() => ({root: currentFolderId != null ? String(currentFolderId) : "all", kind, ...(gpsFilter !== "all" ? {gps:gpsFilter} : {}), ...(favParam ? {fav:favParam} : {})}), [currentFolderId, kind, gpsFilter, favParam]);
   // Timeline → Folders focuses where the first focused item lives: the
   // subfolder of this folder that holds it, or the item itself when it sits
   // directly here (the folder list pages in until the card arrives).
@@ -2914,13 +2921,13 @@ function LibraryTimeline() {
           void openFoldersAt(v);
         }}/>
       <span className="bar-sep"/>
-      <KindFilter value={kinds} onChange={setKinds}/>
-      <BarSelect value={sort} options={[{value:"desc", label:"Newest first"}, {value:"asc", label:"Oldest first"}]} onChange={v => setSort(v as "desc"|"asc")}/>
-      <BarSelect ariaLabel="GPS" value={gpsFilter} options={[{value:"all", label:"All"}, {value:"gps", label:"Geotagged"}, {value:"nogps", label:"No GPS"}]} onChange={v => setGpsFilter(v as "all"|"gps"|"nogps")}/>
+      <KindFilter value={kinds} onChange={value => { filterFocus.capture(); setKinds(value); }}/>
+      <BarSelect value={sort} options={[{value:"desc", label:"Newest first"}, {value:"asc", label:"Oldest first"}]} onChange={v => { filterFocus.capture(); setSort(v as "desc"|"asc"); }}/>
+      <BarSelect ariaLabel="GPS" value={gpsFilter} options={[{value:"all", label:"All"}, {value:"gps", label:"Geotagged"}, {value:"nogps", label:"No GPS"}]} onChange={v => { filterFocus.capture(); setGpsFilter(v as "all"|"gps"|"nogps"); }}/>
       <span className="bar-sep"/>
       <ThumbSizeBar/>
       <span className="bar-sep"/>
-    <BulkGPSBar items={filtered} selectedIds={selected} onSelectedIds={setSelected} onUpdated={applyBulkPatch}/></div></div>
+    <BulkGPSBar items={sorted} selectedIds={selected} onSelectedIds={setSelected} onUpdated={applyBulkPatch}/></div></div>
     {loading ? <div className="empty-state">
       <p>Loading this folder’s timeline…</p>
       <button type="button" className="button-like active" onClick={() => navigate(-1)}>Cancel and go back</button>
@@ -2939,21 +2946,28 @@ function LibraryTimeline() {
 // carries one tick per date group, so hovering anywhere on it reveals which
 // date that scroll position belongs to; clicking jumps there, dragging the
 // thumb scrubs the page.
+
+// Whether any part of a card shows below the browser bar.
+function cardOnScreen(card:Element) {
+  const barBottom = document.querySelector(".browser-bar")?.getBoundingClientRect().bottom ?? 0;
+  const rect = card.getBoundingClientRect();
+  return rect.bottom > barBottom && rect.top < window.innerHeight;
+}
+// The first matching card visible below the browser bar, else the first one.
+function firstCardOnScreen(container:HTMLElement|null, selector:string):Element|null {
+  const cards = Array.from(container?.querySelectorAll(selector) ?? []);
+  return cards.find(cardOnScreen) ?? cards[0] ?? null;
+}
+
 // The timeline item the user is on: the keyboard-focused card while it is on
 // screen, otherwise the first card visible below the browser bar.
 function firstFocusedTimelineItem(container:HTMLElement|null, focusId:string|null):ID|null {
   if (!container) return null;
-  const barBottom = document.querySelector(".browser-bar")?.getBoundingClientRect().bottom ?? 0;
-  const onScreen = (card:Element) => {
-    const rect = card.getBoundingClientRect();
-    return rect.bottom > barBottom && rect.top < window.innerHeight;
-  };
   if (focusId?.startsWith("m")) {
     const card = container.querySelector(`[data-kb-id="${focusId}"]`);
-    if (card && onScreen(card)) return Number(focusId.slice(1));
+    if (card && cardOnScreen(card)) return Number(focusId.slice(1));
   }
-  const cards = Array.from(container.querySelectorAll('[data-kb-id^="m"]'));
-  const first = cards.find(onScreen) ?? cards[0];
+  const first = firstCardOnScreen(container, '[data-kb-id^="m"]');
   return first ? Number(first.getAttribute("data-kb-id")!.slice(1)) : null;
 }
 
@@ -3293,16 +3307,23 @@ function FavoriteViewPage() {
     }
     ensureMedia();
   }, [favoriteViewId, displayMode, mediaLoaded, selected, selectedFolders]);
-  const filteredItems = kind === "all" ? items : items.filter(i => i.isFolder || (i.mimeType != null && kinds.includes(i.mimeType.startsWith("image/") ? "image" : i.mimeType.startsWith("video/") ? "video" : "document")));
-  const orderedItems = useMemo(() => [...filteredItems].sort((a, b) =>
+  const allItems = useMemo(() => [...items].sort((a, b) =>
     Number(Boolean(b.isFolder)) - Number(Boolean(a.isFolder)) || a.name.localeCompare(b.name, undefined, {sensitivity:"base"}) || a.id - b.id
-  ), [filteredItems]);
-  const filteredMedia = kind === "all" ? mediaItems : mediaItems.filter(m => kinds.includes(m.kind as MediaKind));
-  const sortedMedia = useMemo(() => sortMedia(filteredMedia, sort), [filteredMedia, sort]);
+  ), [items]);
+  const orderedItems = useMemo(
+    () => kind === "all" ? allItems : allItems.filter(i => i.isFolder || (i.mimeType != null && kinds.includes(i.mimeType.startsWith("image/") ? "image" : i.mimeType.startsWith("video/") ? "video" : "document"))),
+    [allItems, kind, kinds]
+  );
+  const allMedia = useMemo(() => sortMedia(mediaItems, sort), [mediaItems, sort]);
+  const sortedMedia = useMemo(() => kind === "all" ? allMedia : allMedia.filter(m => kinds.includes(m.kind as MediaKind)), [allMedia, kind, kinds]);
+  const itemFocus = useFilterFocus(kb, gridRef, allItems, orderedItems, favoriteCardId);
+  const mediaFocus = useFilterFocus(kb, gridRef, allMedia, sortedMedia, mediaCardId);
+  const filterFocus = displayMode === "timeline" ? mediaFocus : itemFocus;
   const mediaGroups = useMemo(() => groupByDate(sortedMedia), [sortedMedia]);
   const returnMediaGroup = useMemo(() => groupIndexOf(mediaGroups, returnTarget), [mediaGroups, returnTarget]);
   const timelineRef = useRef<HTMLDivElement|null>(null);
-  const liveMedia = useLiveGroups(mediaGroups, returnMediaGroup, timelineRef, thumbSize);
+  const anchorMediaGroup = useMemo(() => mediaFocus.target == null ? returnMediaGroup : groupIndexOf(mediaGroups, Number(mediaFocus.target.slice(1))), [mediaGroups, mediaFocus.target, returnMediaGroup]);
+  const liveMedia = useLiveGroups(mediaGroups, anchorMediaGroup, timelineRef, thumbSize);
   const onToggleMediaSelected = useMemo(() => toggleSelected(setSelected), []);
   // Returning from the viewer focuses the item that was open in this view. It
   // lives in `items` in folders mode and in `mediaItems` in timeline mode.
@@ -3331,10 +3352,10 @@ function FavoriteViewPage() {
       <span className="bar-sep"/>
       <BarSelect value={view} options={[{value:"tile", label:"Tile"}, {value:"list", label:"List"}]} onChange={v => setView(v as "tile"|"list")}/>
       <span className="bar-sep"/>
-      <KindFilter value={kinds} onChange={setKinds}/>
+      <KindFilter value={kinds} onChange={value => { filterFocus.capture(); setKinds(value); }}/>
       {displayMode === "timeline" && <>
         <span className="bar-sep"/>
-        <BarSelect value={sort} options={[{value:"desc", label:"Newest first"}, {value:"asc", label:"Oldest first"}]} onChange={v => setSort(v as "desc"|"asc")}/>
+        <BarSelect value={sort} options={[{value:"desc", label:"Newest first"}, {value:"asc", label:"Oldest first"}]} onChange={v => { filterFocus.capture(); setSort(v as "desc"|"asc"); }}/>
       </>}
       <span className="bar-sep"/>
       <ThumbSizeBar/>
@@ -3687,6 +3708,49 @@ function useGridKeyboard(options:{enabled:boolean; containerRef:React.RefObject<
   }, [options.containerRef]);
   return {focusId, bandIds, focus};
 }
+
+// The item to focus once a filter changed: the first of `ids` still listed in
+// `all` (the unfiltered order) if the filter shows it, else the nearest shown
+// item before it, else the nearest after it.
+export function nearestShown(all:readonly string[], shown:ReadonlySet<string>, ids:readonly (string|null)[]):string|null {
+  const id = ids.find(candidate => candidate != null && all.includes(candidate));
+  if (id == null) return null;
+  const from = all.indexOf(id);
+  for (let index = from; index >= 0; index--) if (shown.has(all[index])) return all[index];
+  for (let index = from + 1; index < all.length; index++) if (shown.has(all[index])) return all[index];
+  return null;
+}
+
+// Keeps the user's place in a grid when a filter or the sort order changes.
+// Call `capture` right before the change, while the old cards are still drawn:
+// it notes the focused card, or on a scrolled page without one the first
+// visible card. `target` is the card to land on; it is focused and revealed
+// once, as soon as it is drawn (a timeline draws its date group first).
+function useFilterFocus<T>(kb:{focusId:string|null; focus:(id:string, reveal?:boolean)=>void}, containerRef:React.RefObject<HTMLElement|null>, all:readonly T[], shown:readonly T[], idOf:(item:T)=>string) {
+  const location = useLocation();
+  const [captured, setCaptured] = useState<{key:string; ids:(string|null)[]}|null>(null);
+  const active = captured?.key === location.key ? captured : null;
+  const target = useMemo(
+    () => active ? nearestShown(all.map(idOf), new Set(shown.map(idOf)), active.ids) : null,
+    [active, all, shown, idOf]
+  );
+  const done = useRef<typeof captured>(null);
+  useEffect(() => {
+    if (!active || target == null || done.current === active) return;
+    if (!containerRef.current?.querySelector(`[data-kb-id="${target}"]`)) return;
+    done.current = active;
+    kb.focus(target, true);
+  });
+  function capture() {
+    const firstVisible = window.scrollY > 0 ? firstCardOnScreen(containerRef.current, "[data-kb-card]") : null;
+    const ids = [kb.focusId, firstVisible?.getAttribute("data-kb-id") ?? null];
+    setCaptured(ids.some(id => id != null) ? {key:location.key, ids} : null);
+  }
+  return {target, capture};
+}
+const mediaCardId = (item:{id:ID}) => `m${item.id}`;
+const entryCardId = (entry:Entry) => entry.type === "folder" ? `f${entry.id}` : `m${entry.media?.id}`;
+const favoriteCardId = (item:FavoriteItem) => `${item.isFolder ? "f" : "m"}${item.id}`;
 
 function sortMedia<T extends Media>(items:readonly T[], sort:"desc"|"asc") {
   return [...items].sort((left, right) => {
@@ -7691,6 +7755,22 @@ function ServerClusters({scope, keepView, selectMode, hideMarkers, onSelectClust
 }
 
 
+// Where a folder map goes when the drawn trajectories change from `previous`
+// to `next` points. Null: fit them (the map is not zoomed in closer than the
+// previous fit). Zoomed in, the zone stays: the current centre when it shows
+// any of the new points, else the new point nearest to it.
+const MAP_FIT_PADDING = 36;
+const MAP_FIT_MAX_ZOOM = 13;
+export function zoomedZoneCenter(map:L.Map, previous:[number,number][], next:[number,number][]):L.LatLng|null {
+  if (previous.length === 0 || next.length === 0) return null;
+  const fitZoom = Math.min(MAP_FIT_MAX_ZOOM, map.getBoundsZoom(L.latLngBounds(previous), false, L.point(2 * MAP_FIT_PADDING, 2 * MAP_FIT_PADDING)));
+  if (!(map.getZoom() > fitZoom)) return null;
+  const center = map.getCenter();
+  const view = map.getBounds();
+  if (next.some(point => view.contains(point))) return center;
+  return next.map(point => L.latLng(point)).reduce((best, point) => center.distanceTo(point) < center.distanceTo(best) ? point : best);
+}
+
 function MapItems({items,keepView,focused,returnFocus,returnZoom,pickedGPS,selectMode,onPick,onSelectCluster,onRenderProgress,segments,selectedTrajectories,hideMarkers,showTrajectoryNumbers,flyTo,onPointMenu}:{onPointMenu:(menu:MapPointMenuState)=>void; items:MapMedia[]; keepView?:{current:{keep:boolean}}; focused?:MapMedia; returnFocus?:{ids:ID[]; key:string}; returnZoom:number; pickedGPS:string; selectMode:boolean; onPick:(gps:string)=>void; onSelectCluster:(items:MapMedia[])=>void; onRenderProgress:(rendering:boolean)=>void; segments:TrajectorySegment[]; selectedTrajectories:number[]; hideMarkers:boolean; showTrajectoryNumbers:boolean; flyTo:string}) {
   const map = useMap();
   const [zoom, setZoom] = useState(map.getZoom());
@@ -7713,7 +7793,12 @@ function MapItems({items,keepView,focused,returnFocus,returnZoom,pickedGPS,selec
   );
   const hideMarkersRef = useRef(hideMarkers);
   hideMarkersRef.current = hideMarkers;
+  const fitted = useRef<{items:MapMedia[]; coords:[number,number][]}|null>(null);
   useEffect(() => {
+    const coords = fitItems.map(item => parseGPS(item.gps)).filter((point): point is [number,number] => point !== null);
+    // Same media, other trajectories: a zoomed-in zone is kept.
+    const previous = fitted.current?.items === items ? fitted.current.coords : null;
+    fitted.current = {items, coords};
     if (keepView?.current.keep) return;
     const gps = focused ? parseGPS(focused.gps) : null;
     if (gps) {
@@ -7721,11 +7806,15 @@ function MapItems({items,keepView,focused,returnFocus,returnZoom,pickedGPS,selec
       return;
     }
     if (hideMarkersRef.current) return;
-    const coords = fitItems.map(item => parseGPS(item.gps)).filter((point): point is [number,number] => point !== null);
+    const zone = previous && zoomedZoneCenter(map, previous, coords);
+    if (zone) {
+      if (!zone.equals(map.getCenter())) map.setView(zone, map.getZoom());
+      return;
+    }
     if (coords.length === 1) {
-      map.setView(coords[0], Math.max(map.getZoom(), 13));
+      map.setView(coords[0], Math.max(map.getZoom(), MAP_FIT_MAX_ZOOM));
     } else if (coords.length > 1) {
-      map.fitBounds(coords, {padding:[36,36], maxZoom:13});
+      map.fitBounds(coords, {padding:[MAP_FIT_PADDING,MAP_FIT_PADDING], maxZoom:MAP_FIT_MAX_ZOOM});
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focused, fitItems, map]);
