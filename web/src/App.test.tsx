@@ -3701,6 +3701,26 @@ test("map place search geocodes and orders results nearest first", async () => {
   expect(document.querySelector(".searched-point-marker")).not.toBeInTheDocument();
 });
 
+test("a wrong coordinate shows an error popup that closes instead of a fixed notice over the map", async () => {
+  const L = (await import("leaflet")).default;
+  (L.Browser as Record<string, unknown>).svg = true;
+  mockApi.me.mockResolvedValue({id:0, login:"admin", role:"admin"});
+  mockApi.map.mockResolvedValue([]);
+  render(<MemoryRouter initialEntries={["/map?library=1&folder=20"]}><App/></MemoryRouter>);
+  const input = await screen.findByLabelText("Set point by coordinates");
+  const message = /Enter coordinates like 50.45,30.52/;
+  fireEvent.change(input, {target:{value:"not a place"}});
+  fireEvent.click(screen.getByRole("button", {name:"Set point"}));
+  const popup = (await screen.findByText(message)).closest(".error-popup") as HTMLElement;
+  expect(popup).not.toBeNull();
+  expect(document.querySelector(".map-notice")).toBeNull();
+  fireEvent.click(within(popup).getByRole("button", {name:"Dismiss"}));
+  await waitFor(() => expect(screen.queryByText(message)).not.toBeInTheDocument());
+  // The same mistake again shows it again.
+  fireEvent.click(screen.getByRole("button", {name:"Set point"}));
+  expect(await screen.findByText(message)).toBeInTheDocument();
+});
+
 test("map renders many markers progressively instead of all at once", async () => {
   const L = (await import("leaflet")).default;
   (L.Browser as Record<string, unknown>).svg = true;

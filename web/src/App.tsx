@@ -7016,7 +7016,7 @@ function GeoMap({theme, tileSettings}:{theme:"light"|"dark"|"forest"; tileSettin
       </span>}
       {poiLoading && <span className="map-render-status" role="status">Loading POI…</span>}
       {poiError && <span className="map-render-status poi-error" role="alert">{`POI error: ${poiError}`}</span>}
-      {coordinateError && <span className="map-notice" role="alert">{coordinateError}</span>}
+      <ErrorPopup message={coordinateError} onClose={() => setCoordinateError("")}/>
       {rendering && <span className="map-render-status" role="status">Rendering markers…</span>}
       {walkMode && !myPosition && !walkError && <span className="map-render-status" role="status">Locating you…</span>}
       {walkMode && !walkAnchor && walkError && <span className="map-render-status poi-error" role="alert">{walkError}</span>}
