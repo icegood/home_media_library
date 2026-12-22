@@ -3721,6 +3721,19 @@ test("a wrong coordinate shows an error popup that closes instead of a fixed not
   expect(await screen.findByText(message)).toBeInTheDocument();
 });
 
+test("a map that fails to load shows its error in a popup that can be dismissed", async () => {
+  const L = (await import("leaflet")).default;
+  (L.Browser as Record<string, unknown>).svg = true;
+  mockApi.me.mockResolvedValue({id:0, login:"admin", role:"admin"});
+  mockApi.map.mockRejectedValue(new Error("map is down"));
+  render(<MemoryRouter initialEntries={["/map?library=1&folder=20"]}><App/></MemoryRouter>);
+  const popup = (await screen.findByText("map is down")).closest(".error-popup") as HTMLElement;
+  expect(popup).not.toBeNull();
+  expect(document.querySelector(".map-notice")).toBeNull();
+  fireEvent.click(within(popup).getByRole("button", {name:"Dismiss"}));
+  await waitFor(() => expect(screen.queryByText("map is down")).not.toBeInTheDocument());
+});
+
 test("map renders many markers progressively instead of all at once", async () => {
   const L = (await import("leaflet")).default;
   (L.Browser as Record<string, unknown>).svg = true;

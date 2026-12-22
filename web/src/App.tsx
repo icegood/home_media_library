@@ -7003,7 +7003,7 @@ function GeoMap({theme, tileSettings}:{theme:"light"|"dark"|"forest"; tileSettin
           ...waybackReleases.map(entry => ({value:entry.date, label:`Imagery · ${entry.date}`})),
         ]} onChange={setImagery}/>
       </span>}
-      {esriSatellite && waybackError && <span className="map-render-status poi-error" role="alert">Could not load satellite imagery dates.</span>}
+      <ErrorPopup message={esriSatellite && waybackError ? "Could not load satellite imagery dates." : ""} onClose={() => setWaybackError(false)}/>
       {(walkMode || showPOIs) && <span className="bar-group">
         {walkMode && <WalkRadiusInput radius={walkRadius} onChange={meters => { setWalkRadius(meters); saveWalkRadius(meters); }}/>}
         {showPOIs && <button ref={poiDropdownRef} type="button" className="secondary poi-cat-trigger" aria-haspopup="dialog" aria-expanded={poiDropdownOpen} title="Pick which places to show" onClick={() => setPoiDropdownOpen(value => !value)}>
@@ -7015,15 +7015,15 @@ function GeoMap({theme, tileSettings}:{theme:"light"|"dark"|"forest"; tileSettin
         )}
       </span>}
       {poiLoading && <span className="map-render-status" role="status">Loading POI…</span>}
-      {poiError && <span className="map-render-status poi-error" role="alert">{`POI error: ${poiError}`}</span>}
+      <ErrorPopup message={poiError ? `POI error: ${poiError}` : ""} onClose={() => setPoiError("")}/>
       <ErrorPopup message={coordinateError} onClose={() => setCoordinateError("")}/>
       {rendering && <span className="map-render-status" role="status">Rendering markers…</span>}
       {walkMode && !myPosition && !walkError && <span className="map-render-status" role="status">Locating you…</span>}
-      {walkMode && !walkAnchor && walkError && <span className="map-render-status poi-error" role="alert">{walkError}</span>}
+      <ErrorPopup message={walkMode && !walkAnchor ? walkError : ""}/>
       {walkMode && !walkAnchor && walkError && <span className="map-render-status" role="status">Right-click or long-press the map, then “Walk from here”.</span>}
     </div></div>
     <div className="map-stage">
-      {(mapError) && <div className="map-notice" role="alert">{mapError}</div>}
+      <ErrorPopup message={mapError} onClose={() => setMapError("")}/>
       <MapContainer ref={mapRef} center={savedView ? [savedView.lat, savedView.lng] : focusedGPS ?? [20,0]} zoom={savedView ? savedView.zoom : focusedGPS ? 15 : 2} className={`map${filterDark ? " dark-tile-filter" : ""}`}>
         <TileLayer key={`${theme}-${mapyTiles ? source : isSatellite ? `satellite-${imageryRelease?.release ?? "latest"}` : cartoTiles ? effectiveSubStyle || "voyager" : esriTiles ? "esri" : "osm"}`} attribution={tileAttribution} url={tileUrl}
           maxZoom={24} maxNativeZoom={mapMaxZoom} minZoom={2}/>
@@ -7206,7 +7206,7 @@ function PlaceSearch({onWalkFrom,onPointMenu}:{onWalkFrom?:(gps:string)=>void; o
       <input aria-label="Place search query" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search by street or place…"/>
       <button type="submit" disabled={busy || query.trim() === ""}>{busy ? "…" : "Search"}</button>
     </form>
-    {error && <div className="map-search-error" role="alert">{error}</div>}
+    <ErrorPopup message={error} onClose={() => setError("")}/>
     {open && <div className="map-search-results" role="listbox" aria-label="Search results">
       {results.length === 0 ? <div className="map-search-empty">No places found.</div> : results.map((result, index) =>
         <button key={result.place_id} role="option" aria-selected={index === 0} onClick={() => select(result)}>

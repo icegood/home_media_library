@@ -933,7 +933,6 @@ body:has(.viewer-media:fullscreen) .info-handle, body:has(.viewer-media.ml-fulls
 .map-search-results button:last-child { border-bottom: 0; }
 .map-search-results button:hover { background: var(--surface-hover); }
 .map-search-empty { padding: 10px 12px; font-size: 13px; color: var(--text-muted); }
-.map-search-error { position: absolute; z-index: 1000; top: 58px; right: 12px; padding: 6px 10px; border-radius: 8px; background: var(--danger-bg); color: var(--danger-fg); font-size: 12px; box-shadow: 0 4px 12px #0003; }
 .map-render-status { align-self: center; margin-left: 8px; padding: 4px 10px; border-radius: 999px; background: var(--map-render-bg); color: var(--map-render-text); font-size: 12px; font-weight: 600; }
 .map-render-status.inline { margin-left: 0; }
 .select-area-button { border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); font-weight: 800; }
@@ -992,7 +991,6 @@ form.map-trajectory-toggle { margin: 0; }
 .poi-cat-actions { display: flex; gap: 6px; padding: 8px 6px 4px; border-top: 1px solid var(--border); margin-top: 6px; }
 .poi-cat-actions button { flex: 1; font-size: .82rem; padding: 6px 10px; }
 .poi-cat-actions button:disabled { opacity: .5; cursor: not-allowed; }
-.map-render-status.poi-error { background: var(--danger-bg); color: var(--danger-fg); }
 .trajectory-filter-trigger { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border: 1px solid var(--border-strong); border-radius: 999px; background: var(--surface-interactive); color: var(--text); font-weight: 700; font-size: .82rem; white-space: nowrap; cursor: pointer; }
 .trajectory-filter-trigger:hover { background: var(--surface-hover); }
 .trajectory-filter-trigger .caret { font-size: .7em; opacity: .8; }
