@@ -1867,6 +1867,42 @@ test("switching a folder timeline to Folders focuses the first item itself when 
   expect(document.querySelector('.folder-entry[data-kb-id="f21"]')).not.toHaveClass("kb-focus");
 });
 
+test("switching Folders to Timeline focuses the first item of the focused folder, or the focused item", async () => {
+  mockApi.me.mockResolvedValue({id:0, login:"admin", role:"admin"});
+  mockApi.libraries.mockResolvedValue([{id:1, name:"Family", roots:[]}]);
+  const media = (id:number, path:string, takenAt:string) => ({id, folderId:20, relativePath:path, name:path.split("/").pop()!, kind:"image", mimeType:"image/jpeg", size:10, metadata:{}, gps:"", takenAt});
+  mockApi.folderMedia.mockResolvedValue([
+    media(300, "Photos/b.jpg", "2020-01-01T10:00:00Z"),
+    media(301, "Photos/Other/x.jpg", "2021-01-01T10:00:00Z"),
+    media(302, "Photos/Trip/Day/late.jpg", "2023-01-01T10:00:00Z"),
+    media(303, "Photos/Trip/early.jpg", "2022-01-01T10:00:00Z"),
+  ]);
+  mockApi.folderEntries.mockResolvedValue({entries:[
+    {id:25, name:"Other", relativePath:"Photos/Other", type:"folder"},
+    {id:21, name:"Trip", relativePath:"Photos/Trip", type:"folder"},
+    {id:300, name:"b.jpg", relativePath:"Photos/b.jpg", type:"media", media:media(300, "Photos/b.jpg", "")}
+  ], chain:[{id:20, parentId:-1, relativePath:"Photos", name:"Photos"}]});
+  // Cards sit below the bar and on screen (jsdom lays nothing out).
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function(this:Element) {
+    const bar = this.classList.contains("browser-bar");
+    return {top:bar ? 0 : 100, bottom:bar ? 50 : 300, left:0, right:100, width:100, height:bar ? 50 : 200, x:0, y:0, toJSON:() => ({})} as DOMRect;
+  });
+  const {unmount} = render(<MemoryRouter initialEntries={["/library/1/folder/20"]}><App/></MemoryRouter>);
+  await waitFor(() => expect(document.querySelector('[data-kb-id="f21"]')).not.toBeNull());
+  fireEvent.click(screen.getByLabelText("Select Trip"));
+  await waitFor(() => expect(document.querySelector('[data-kb-id="f21"]')).toHaveClass("kb-focus"));
+  pickOption(screen.getAllByRole("combobox", {name:/^Folders/})[0], "Timeline");
+  // Oldest first: early.jpg is Trip's first item, though late.jpg sits deeper.
+  await waitFor(() => expect(document.querySelector('[data-kb-id="m303"]')).toHaveClass("kb-focus"));
+  expect(document.querySelectorAll(".kb-focus")).toHaveLength(1);
+  unmount();
+  render(<MemoryRouter initialEntries={["/library/1/folder/20"]}><App/></MemoryRouter>);
+  await waitFor(() => expect(document.querySelector('[data-kb-id="m300"]')).not.toBeNull());
+  fireEvent.click(screen.getByLabelText("Select b.jpg"));
+  pickOption(screen.getAllByRole("combobox", {name:/^Folders/})[0], "Timeline");
+  await waitFor(() => expect(document.querySelector('[data-kb-id="m300"]')).toHaveClass("kb-focus"));
+});
+
 test("keyboard focus, space check, and shift-range selection work in the library timeline", async () => {
   mockApi.me.mockResolvedValue({id:0, login:"admin", role:"admin"});
   mockApi.folderMedia.mockResolvedValue([

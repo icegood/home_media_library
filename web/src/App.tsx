@@ -2771,6 +2771,18 @@ function Browser() {
     if (!waiting) return;
     if (!entriesDone && !entriesLoading) void loadMore();
   }, [entries, entriesDone, entriesLoading, loadMore, currentFolderId, returnToFolderId, returnToMediaId, location.key, location.state, kb.focus]);
+  // Folders → Timeline focuses where the user is: the focused card (or on a
+  // scrolled page the first visible one); a folder card hands over its path,
+  // so the timeline focuses that folder's first item in its own order.
+  function openTimelineAt(target:string) {
+    const container = gridRef.current;
+    const focused = kb.focusId ? container?.querySelector(`[data-kb-id="${kb.focusId}"]`) : null;
+    const card = focused && cardOnScreen(focused) ? focused : window.scrollY > 0 ? firstCardOnScreen(container, "[data-kb-card]") : null;
+    const cardId = card?.getAttribute("data-kb-id") ?? "";
+    const entry = entries.find(item => entryCardId(item) === cardId);
+    if (!entry) { navigate(target); return; }
+    navigate(target, {state: entry.type === "folder" ? {returnToFolderPath: entry.relativePath} : {returnToMediaId: entry.media?.id}});
+  }
   function applyBulkPatch(patches:BulkPatch[]) {
     setEntries(currentEntries => currentEntries.map(entry => {
       if (entry.type !== "media" || !entry.media) return entry;
@@ -2787,7 +2799,7 @@ function Browser() {
         {value:`/library/${id}/timeline${currentFolderId != null ? `/${currentFolderId}` : ""}`, label:"Timeline"},
         {value:`/map?library=${id}${currentFolderId != null ? `&folder=${currentFolderId}` : ""}`, label:"Map"},
       ]}
-      onChange={v => navigate(v)}/>
+      onChange={v => { if (v.startsWith(`/library/${id}/timeline`)) openTimelineAt(v); else navigate(v); }}/>
     <span className="bar-sep"/>
     <BarSelect value={view} options={[{value:"tile", label:"Tile"}, {value:"list", label:"List"}]} onChange={v => setView(v as "tile"|"list")}/>
     <span className="bar-sep"/>
@@ -2860,10 +2872,13 @@ function LibraryTimeline() {
   const viewerTarget = useReturnTarget();
   // Coming up from a subfolder's timeline, the first of its media here.
   const subfolderItems = useReturnTimelineItems(currentFolderId);
+  // Coming from Folders with a folder card focused, that folder's first item.
+  const folderPath = (location.state as {returnToFolderPath?:string} | null)?.returnToFolderPath;
   const returnTarget = useMemo(() => {
     if (viewerTarget != null && sorted.some(item => item.id === viewerTarget)) return viewerTarget;
+    if (folderPath) return sorted.find(item => item.relativePath.startsWith(`${folderPath}/`))?.id ?? viewerTarget;
     return subfolderItems ? sorted.find(item => subfolderItems.has(item.id))?.id ?? viewerTarget : viewerTarget;
-  }, [viewerTarget, subfolderItems, sorted]);
+  }, [viewerTarget, subfolderItems, folderPath, sorted]);
   const [selected, setSelected] = useState<ID[]>([]);
   const gridRef = useRef<HTMLDivElement|null>(null);
   const [favItem, setFavItem] = useState<Media|null>(null);
